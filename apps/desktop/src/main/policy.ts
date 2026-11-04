@@ -181,8 +181,9 @@ const RENDERER_ALLOWED = new Set<string>([
   //
   // 这里要交代清楚它的边界：放行的是**外壳能发起的动作**，不是「绕过权限闸门」的入口。
   // `mcp.call` 与 `agent.start` 的关系是并列而非替代——它只调到「已连接 Server 已注册
-  // 的工具」，没有 `mcp.register` / `mcp.config` 之类能自己塞 Server 的方法，Server 清单
-  // 始终来自磁盘上的 `mcp.json`（用户自己写的文件）。工具调用的风险判定也不在这里：
+  // 的工具」，没有 `mcp.register` 之类能绕过磁盘直接往运行时塞 Server 的方法：Server 清单
+  // 始终来自磁盘上的 `mcp.json`（用户自己写、或在配置面板里显式编辑的那一份，见下方
+  // `mcp.config_*` 三条）。工具调用的风险判定也不在这里：
   // 同一批工具被注入 agent 注册表后走的是同一条权限闸门，经 UI 直接调用只是把
   // 「这一次」显式落到用户手上，且面板强制行内二次确认（第一次点变「确认执行」）。
   Methods.mcp.servers,
@@ -190,6 +191,18 @@ const RENDERER_ALLOWED = new Set<string>([
   Methods.mcp.disconnect,
   Methods.mcp.tools,
   Methods.mcp.call,
+  // M7 切片三：配置读写。这三条**会改磁盘**，是本白名单里唯一能让外壳决定「内核下次
+  // 启动去起哪个进程」的一组方法，所以边界要写死：
+  //
+  // 1) 它们写的是**用户自己那份 `mcp.json`**（路径由内核按 `AI_IDE_MCP_CONFIG` /
+  //    `%APPDATA%` 决定，外壳给不了路径）——不是「UI 能自己塞一个 Server 进运行时」，
+  //    写进去的条目和其它所有条目走完全相同的装载、连接与权限闸门；
+  // 2) 写盘前内核会做**全量校验**，装不上的配置直接拒写，不会留下半截文件；
+  // 3) 外壳侧这三个动作只由 MCP 面板的「保存 / 删除」触发，且都是用户在表单里逐字段
+  //    填完后的显式点击，不存在后台静默改写配置的路径。
+  Methods.mcp.configGet,
+  Methods.mcp.configUpsert,
+  Methods.mcp.configRemove,
 
   // 语言服务（LSP）。五条同样是「用户显式动作 / 编辑器状态变化」的后果——
   // 打开某语言的文件才 `start`、切文件或保存才 `sync`、关掉才 `stop`、

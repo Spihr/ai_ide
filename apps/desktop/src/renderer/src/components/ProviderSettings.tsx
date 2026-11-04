@@ -181,7 +181,22 @@ function ProviderForm({ provider }: ProviderFormProps): React.JSX.Element {
           type="button"
           data-testid="provider-test"
           disabled={state.test.running}
-          onClick={() => void testProvider(form.id)}
+          onClick={() => {
+            // 测试用的是**表单当前值**而不是已落盘的那份：填了新地址/新密钥还没保存时，
+            // 若只按 provider_id 去测，内核会拿旧记录发请求（典型症状：明明填了中转站，
+            // 报错里却还是 https://api.openai.com/v1/models）。
+            const baseUrl = form.base_url.trim()
+            void testProvider(
+              form.id,
+              baseUrl.length > 0
+                ? {
+                    protocol: form.protocol,
+                    base_url: baseUrl,
+                    api_key: form.api_key.trim()
+                  }
+                : undefined
+            )
+          }}
         >
           {state.test.running ? '测试中…' : '测试连接'}
         </button>
@@ -196,6 +211,11 @@ function ProviderForm({ provider }: ProviderFormProps): React.JSX.Element {
         >
           删除
         </button>
+      </div>
+
+      <div className="ai-note" data-testid="provider-test-note">
+        测试连接使用表单当前值（Base URL / Key 改了不必先保存）；地址里不带 /v1 也能测，内核只会拼接
+        /models。
       </div>
 
       {state.test.text !== null ? (

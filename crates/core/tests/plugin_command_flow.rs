@@ -191,6 +191,9 @@ struct Fixture {
     /// 声明在 `core` 之后，是为了先杀进程再删目录（字段按声明顺序 drop）。
     data: TempDataDir,
     ws: TempDataDir,
+    /// 插件包源目录的保活句柄：装完就没再用，但字段必须留着——
+    /// 一旦提前 drop，临时目录会在用例跑到一半时被删。
+    #[allow(dead_code)]
     packages: TempDataDir,
     plugin_id: String,
 }
@@ -266,7 +269,9 @@ impl Fixture {
         let event = self.core.wait_notification("agent.approval_required");
         let params = &event["params"];
         let run_id = params["run_id"].as_str().expect("审批事件带 run_id");
-        let approval_id = params["approval_id"].as_str().expect("审批事件带 approval_id");
+        let approval_id = params["approval_id"]
+            .as_str()
+            .expect("审批事件带 approval_id");
         self.core.ok(
             "agent.decide",
             json!({ "run_id": run_id, "approval_id": approval_id, "decision": decision }),
@@ -341,7 +346,8 @@ fn gates_reject_before_the_plugin_is_ever_called() {
         "plugin.grant",
         json!({ "plugin_id": "cmd-demo", "capabilities": ["fs.write"] }),
     );
-    fx.core.ok("plugin.load", json!({ "plugin_id": "cmd-demo" }));
+    fx.core
+        .ok("plugin.load", json!({ "plugin_id": "cmd-demo" }));
     assert_eq!(
         fx.command_error("nope_cmd", json!({})),
         6106,
@@ -379,7 +385,11 @@ fn read_command_runs_quietly_and_write_command_needs_a_yes() {
         "plugin.command",
         json!({ "plugin_id": "cmd-demo", "command": "peek_cmd", "args": { "q": "hi" } }),
     );
-    assert_eq!(quiet["content"], json!("cmd peek_cmd ok"), "回包应透出插件正文");
+    assert_eq!(
+        quiet["content"],
+        json!("cmd peek_cmd ok"),
+        "回包应透出插件正文"
+    );
     assert_eq!(quiet["truncated"], json!(false));
     assert!(
         fx.core.events_named("agent.approval_required").is_empty(),
@@ -496,20 +506,14 @@ fn allow_always_is_remembered_per_command() {
     let mut fx = Fixture::boot("always", true);
 
     let first = fx.command_with_approval("poke_cmd", json!({ "out": "a.txt" }), "allow_always");
-    assert!(
-        first.get("result").is_some(),
-        "首次批准应成功：{first}"
-    );
+    assert!(first.get("result").is_some(), "首次批准应成功：{first}");
 
     // 同一条命令 + 同一个路径：不该再弹审批。
     let again = fx.core.call(
         "plugin.command",
         json!({ "plugin_id": "cmd-demo", "command": "poke_cmd", "args": { "out": "a.txt" } }),
     );
-    assert!(
-        again.get("result").is_some(),
-        "记住之后应直接执行：{again}"
-    );
+    assert!(again.get("result").is_some(), "记住之后应直接执行：{again}");
     assert!(
         fx.core.events_named("agent.approval_required").len() <= 1,
         "「总是允许」之后不该再产生审批事件"
@@ -537,11 +541,7 @@ fn allow_always_is_remembered_per_command() {
         "另一个路径仍需审批，拒后应 3001：{denied}"
     );
 
-    assert_eq!(
-        fx.marker_lines().len(),
-        2,
-        "只有两条被批准的命令真的执行了"
-    );
+    assert_eq!(fx.marker_lines().len(), 2, "只有两条被批准的命令真的执行了");
 }
 
 /// 结果超 64 KiB：截断并打标，调用本身仍算成功。
@@ -591,14 +591,16 @@ fn unloading_takes_the_command_away_immediately() {
     );
     assert_eq!(ok["content"], json!("cmd peek_cmd ok"));
 
-    fx.core.ok("plugin.unload", json!({ "plugin_id": "cmd-demo" }));
+    fx.core
+        .ok("plugin.unload", json!({ "plugin_id": "cmd-demo" }));
     assert_eq!(
         fx.command_error("peek_cmd", json!({ "q": "hi" })),
         6102,
         "卸载后命令立即不可路由"
     );
 
-    fx.core.ok("plugin.uninstall", json!({ "plugin_id": "cmd-demo" }));
+    fx.core
+        .ok("plugin.uninstall", json!({ "plugin_id": "cmd-demo" }));
     assert_eq!(
         fx.command_error("peek_cmd", json!({ "q": "hi" })),
         6101,

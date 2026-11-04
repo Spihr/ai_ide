@@ -150,11 +150,17 @@ const ws = await request('workspace.open', { path: wsRoot, watch: true })
 console.log('\nworkspace.open:', JSON.stringify(ws))
 check('workspace.open 返回 workspace_id 与规范化根路径', typeof ws.workspace_id === 'string' && typeof ws.root === 'string' && ws.root.length > 0)
 check('workspace.open 的根路径指向目标目录', slashed(ws.root).toLowerCase() === slashed(wsRoot).toLowerCase(), slashed(ws.root))
-check('workspace.open 返回规模统计', typeof ws.stats?.files === 'number' && ws.stats.files >= 3, JSON.stringify(ws.stats))
+check('workspace.open 返回规模统计', typeof ws.stats?.files === 'number', JSON.stringify(ws.stats))
 
-// M1 的索引随 open 同步建完（返回体 indexing 恒为 false 且已带 stats），
-// 因此这里没有「后台索引完成」这一刻需要通知；workspace.indexed 留给 M2 的后台/增量索引。
-check('workspace.open 的 indexing 标记与同步索引策略一致（M1 不发 workspace.indexed）', ws.indexing === false)
+// 索引不在 open 的请求路径上同步建：首次打开先回一份「索引中」快照（indexing=true、空统计），
+// 遍历交给后台任务，就绪后由 workspace.indexed 推真实规模；缓存命中则直接带 stats 且 indexing=false。
+// 两种都要能过，但「首次打开」这条路上必须有 workspace.indexed 把规模补回来。
+const indexedEvent = await waitForNotification('workspace.indexed')
+check(
+  'workspace.open 的 indexing 标记与后台索引策略一致',
+  ws.indexing === true && (indexedEvent?.params?.stats?.files ?? 0) >= 3,
+  JSON.stringify({ indexing: ws.indexing, indexed: indexedEvent?.params?.stats ?? null })
+)
 
 // ---------------------------------------------------------------------------
 // 2. 文件树

@@ -331,6 +331,13 @@ export type { McpToolsResult } from "./generated/McpToolsResult";
 export type { McpCallParams } from "./generated/McpCallParams";
 export type { McpCallResult } from "./generated/McpCallResult";
 export type { McpContentBlock } from "./generated/McpContentBlock";
+export type { McpServerDraft } from "./generated/McpServerDraft";
+export type { McpConfigGetParams } from "./generated/McpConfigGetParams";
+export type { McpConfigGetResult } from "./generated/McpConfigGetResult";
+export type { McpConfigUpsertParams } from "./generated/McpConfigUpsertParams";
+export type { McpConfigUpsertResult } from "./generated/McpConfigUpsertResult";
+export type { McpConfigRemoveParams } from "./generated/McpConfigRemoveParams";
+export type { McpConfigRemoveResult } from "./generated/McpConfigRemoveResult";
 
 // ---- plugin.* 方法（P0 协议骨架）----
 export type { PluginState } from "./generated/PluginState";
@@ -571,6 +578,12 @@ export const Methods = {
     disconnect: "mcp.disconnect",
     tools: "mcp.tools",
     call: "mcp.call",
+    // M7 切片三：配置面板的读写。Rust 源 `ai_ide_protocol::methods::mcp::CONFIG_*`。
+    // 与上面五条的差别是「有副作用」：这三条会改 `mcp.json`，所以 policy 里单独
+    // 按「写配置」放行，而不是跟着 `mcp.servers` 一起读。
+    configGet: "mcp.config_get",
+    configUpsert: "mcp.config_upsert",
+    configRemove: "mcp.config_remove",
   },
   plugin: {
     list: "plugin.list",
@@ -632,7 +645,8 @@ export const Methods = {
  * 含导出与分叉）、`checkpoint.*` 四项（快照 / 列表 / 回滚 / 删除）、
  * `permission.*` 两项（免问规则列表 / 撤销）与 `audit.list`（审计账本只读查询），
  * 再加 M6 切片一的 `terminal.*` 五项（PTY 会话的建 / 写 / 改尺寸 / 杀 / 列），
- * M7 的 `mcp.*` 五项（Server 清单 / 连接 / 断开 / 工具 / 调用），
+ * M7 的 `mcp.*` 八项（Server 清单 / 连接 / 断开 / 工具 / 调用，外加切片三的配置读写
+ * 三条 `config_get` / `config_upsert` / `config_remove`），
  * 以及插件系统 P0 的 `plugin.*` 十项（协议骨架：能路由，但统一回 6101）——
  * P5 切片二把其中第 11 项 `plugin.command`（命令网关）补成真实现，
  * 再加 M3 切片一的 `search.symbols`（符号检索内核面：七种语言的声明抽取，
@@ -643,7 +657,8 @@ export const Methods = {
  * `git.push`、stash 五项 `git.stash` / `git.stash_list` / `git.stash_pop` /
  * `git.stash_apply` / `git.stash_drop`），此时 89 项；再经缺口第四 / 第五批
  * （单 hunk 暂存两项、冲突按侧解决两项、`plugin.load` 批量一项）与缺口第六批
- * （`session.search_messages`）补至 **94 项**，
+ * （`session.search_messages`）补至 94 项，再由 M7 切片三的 `mcp.config_*` 三条补至
+ * **97 项**，
  * 与 Rust `methods::IMPLEMENTED` 逐项对齐。
  */
 export const IMPLEMENTED_METHODS = [
@@ -727,6 +742,10 @@ export const IMPLEMENTED_METHODS = [
   Methods.mcp.disconnect,
   Methods.mcp.tools,
   Methods.mcp.call,
+  // M7 切片三：配置读写三条进清单（Rust `IMPLEMENTED` 94 → 97）。
+  Methods.mcp.configGet,
+  Methods.mcp.configUpsert,
+  Methods.mcp.configRemove,
   Methods.plugin.list,
   Methods.plugin.status,
   Methods.plugin.install,

@@ -136,6 +136,53 @@ impl PluginWriteApprover {
     }
 }
 
+/// 在一根**独立的 OS 线程 + 独立 current_thread 运行时**上推进一次审批询问，
+/// 结果写回 `tx`。
+///
+/// ## 为什么不 `Handle::spawn`
+///
+/// `decide` 跑在插件帧泵的那根线程上，而它接下来要 `recv_timeout` 阻塞等回执。
+/// 如果审批被 `Handle::spawn` 到「帧泵所在的那个运行时」上，就出现一个死结：
+/// 能推进审批的任务排在队列里，而队列所属运行时的线程正在这里阻塞——`spawn`
+/// 出去的任务要等到这次阻塞结束（也就是超时）才有第一口 poll。实测（真实宿主
+/// `install_face`）是插件先撞 20 s 写超时、审批询问在 125 s 后才送达 UI，
+/// 用户点了「允许」也已经没人在等。
+///
+/// 自建运行时把这层耦合切断：审批的推进只依赖这根新线程，与帧泵阻塞与否无关。
+/// 查询通道（`Peer` 的 mpsc / oneshot）是运行时无关的，跨运行时收发正常；
+/// 代价是每次询问起一根线程，而写审批本来就是低频、要等人点按钮的操作。
+fn spawn_approval_waiter<T, E, F, Fut>(
+    make: F,
+    tx: mpsc::Sender<Result<T, E>>,
+) -> std::io::Result<()>
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<T, E>> + 'static,
+    T: Send + 'static,
+    E: Send + 'static,
+{
+    std::thread::Builder::new()
+        .name("plugin-approval".to_string())
+        .spawn(move || {
+            let runtime = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(err) => {
+                    // 建不起运行时只能当「没人问过」：`tx` 随闭包一起丢掉，
+                    // 对端立刻拿到 Disconnected，按拒绝处理。
+                    tracing::warn!(error = %err, "审批询问：审批线程的运行时建不起来");
+                    return;
+                }
+            };
+            let verdict = runtime.block_on(make());
+            // 接收端可能已超时走人：丢这个不算错误。
+            let _ = tx.send(verdict);
+        })
+        .map(|_| ())
+}
+
 impl WriteApprover for PluginWriteApprover {
     fn decide(&self, request: &WriteApprovalRequest) -> Option<WriteApproval> {
         let Some(root) = self.root.read().ok().and_then(|slot| slot.clone()) else {
@@ -148,11 +195,6 @@ impl WriteApprover for PluginWriteApprover {
             return None;
         };
 
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("写审批：无 tokio 运行时，无法等用户回执，按拒绝处理");
-            return None;
-        };
-
         let (tx, rx) = mpsc::channel();
         let gate = self.gate.clone();
         let path = request.path.clone();
@@ -160,12 +202,21 @@ impl WriteApprover for PluginWriteApprover {
             "插件 {} 请求写入 {}（{}）",
             request.plugin_id, request.path, request.method
         );
-        handle.spawn(async move {
-            let call = ToolCall::new(WRITE_TOOL).path(&path);
-            let verdict = gate.request_approval(Path::new(&root), &call, reason).await;
-            // 接收端可能已超时走人：丢这个不算错误。
-            let _ = tx.send(verdict);
-        });
+        if let Err(err) = spawn_approval_waiter(
+            move || async move {
+                let call = ToolCall::new(WRITE_TOOL).path(&path);
+                gate.request_approval(Path::new(&root), &call, reason).await
+            },
+            tx,
+        ) {
+            tracing::warn!(
+                plugin_id = %request.plugin_id,
+                path = %request.path,
+                error = %err,
+                "写审批：审批线程拉不起来，按拒绝处理"
+            );
+            return None;
+        }
 
         match rx.recv_timeout(self.timeout) {
             Ok(Ok(Grant::Policy | Grant::Cached)) => Some(WriteApproval::AllowOnce),
@@ -232,11 +283,6 @@ impl WriteApprover for PluginWriteApprover {
             return None;
         };
 
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            tracing::warn!("命令审批：无 tokio 运行时，无法等用户回执，按拒绝处理");
-            return None;
-        };
-
         let (tx, rx) = mpsc::channel();
         let gate = self.gate.clone();
         let path = request.path.clone();
@@ -248,21 +294,28 @@ impl WriteApprover for PluginWriteApprover {
             ),
             None => format!("插件 {} 要执行命令 {}", request.plugin_id, request.command),
         };
-        handle.spawn(async move {
-            tracing::debug!("命令审批询问已派发，等待闸门回执");
-            let mut call = ToolCall::new(COMMAND_TOOL);
-            if let Some(path) = path.as_deref() {
-                call = call.path(path);
-            }
-            // 免问范围用命令自己的键（插件 + 命令 + 规范化绝对路径），而不是
-            // 闸门默认的「工具 + 父目录」粒度：后者会把同目录下另一个文件也
-            // 认成已批准过，用户「只许这一次动 a.txt」就变成了「整个目录随便写」。
-            let verdict = gate
-                .request_approval_scoped(Path::new(&root), &call, reason, scope)
-                .await;
-            // 接收端可能已超时走人：丢这个不算错误。
-            let _ = tx.send(verdict);
-        });
+        if let Err(err) = spawn_approval_waiter(
+            move || async move {
+                let mut call = ToolCall::new(COMMAND_TOOL);
+                if let Some(path) = path.as_deref() {
+                    call = call.path(path);
+                }
+                // 免问范围用命令自己的键（插件 + 命令 + 规范化绝对路径），而不是
+                // 闸门默认的「工具 + 父目录」粒度：后者会把同目录下另一个文件也
+                // 认成已批准过，用户「只许这一次动 a.txt」就变成了「整个目录随便写」。
+                gate.request_approval_scoped(Path::new(&root), &call, reason, scope)
+                    .await
+            },
+            tx,
+        ) {
+            tracing::warn!(
+                plugin_id = %request.plugin_id,
+                command = %request.command,
+                error = %err,
+                "命令审批：审批线程拉不起来，按拒绝处理"
+            );
+            return None;
+        }
 
         match rx.recv_timeout(self.timeout) {
             Ok(Ok(Grant::Policy | Grant::Cached)) => Some(WriteApproval::AllowOnce),
@@ -549,11 +602,8 @@ mod tests {
     async fn allow_always_command_persists_under_the_command_tool() {
         let (decider, calls) = StubDecider::answering(ApprovalDecision::AllowAlways);
         let store = Store::open_in_memory().await.expect("内存库应能打开");
-        let (approver, _slot) = make_approver(
-            decider,
-            Some(PathBuf::from("C:/ws")),
-            Some(store.clone()),
-        );
+        let (approver, _slot) =
+            make_approver(decider, Some(PathBuf::from("C:/ws")), Some(store.clone()));
 
         let command = command_request();
         assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -595,7 +645,8 @@ mod tests {
             "用户拒绝要能被审计认出来"
         );
 
-        let (approver, _slot) = make_approver(StubDecider::silent(), Some(PathBuf::from("C:/ws")), None);
+        let (approver, _slot) =
+            make_approver(StubDecider::silent(), Some(PathBuf::from("C:/ws")), None);
         assert_eq!(
             approver.decide_command(&command_request()),
             None,

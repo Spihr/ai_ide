@@ -45,9 +45,14 @@ pub struct ConnectedServer {
 
 /// MCP 连接管理器。
 pub struct McpManager {
-    /// 启动时读到的配置。运行期不重读：改 `mcp.json` 要重启内核才生效，
-    /// 这与「配置是用户的显式声明」一致——静默热加载会让已连的连接与配置打架。
-    config: McpConfig,
+    /// 当前生效的配置。启动时从磁盘读，之后由 [`McpManager::apply_config`] 整体替换
+    /// （GUI 写盘成功后调用）。
+    ///
+    /// 为什么是 `RwLock` 而不是启动期不可变字段：面板要能改配置，而改完不重启内核就得
+    /// 生效——否则「保存了但界面没反应」是最难解释的体验。**但活连接不跟着换**：连接
+    /// 一旦建立就按建连时的配置运行，配置变了要让用户显式断开重连（`apply_config` 会
+    /// 把这类 Server 名报上去）。静默重连会悄悄重启子进程、丢掉 Server 侧状态。
+    config: RwLock<McpConfig>,
     /// Server 名 → 连接。
     links: RwLock<BTreeMap<String, Link>>,
     /// Server 名 → 最近一次失败原因（成功连接后清掉）。
@@ -58,7 +63,7 @@ impl McpManager {
     /// 用一份配置构造（空配置也合法：此时 `mcp.servers` 回空表）。
     pub fn new(config: McpConfig) -> Self {
         Self {
-            config,
+            config: RwLock::new(config),
             links: RwLock::new(BTreeMap::new()),
             last_errors: RwLock::new(BTreeMap::new()),
         }
@@ -87,12 +92,12 @@ impl McpManager {
 
     /// 配置里的 Server 名（升序）。
     pub fn configured_names(&self) -> Vec<String> {
-        self.config.servers.keys().cloned().collect()
+        self.config_snapshot().servers.keys().cloned().collect()
     }
 
     /// 该名字是否在配置里。
     pub fn is_configured(&self, name: &str) -> bool {
-        self.config.server(name).is_some()
+        self.config_snapshot().server(name).is_some()
     }
 
     /// 已连接的 Server 数量。
@@ -102,6 +107,10 @@ impl McpManager {
 
     /// 全部 Server 的运行期视图：配置里有 ∪ 连接里有的，按名字升序。
     pub fn server_infos(&self) -> Vec<McpServerInfo> {
+        // 配置先取快照再拼视图：一是读锁不该跨整个函数持有（视图构造里有分配），
+        // 二是「配置」与「连接」是两个独立来源，分开取才不会在 GUI 保存的那一刻
+        // 拼出半新半旧的视图。
+        let config = self.config_snapshot();
         let links = match self.links.read() {
             Ok(links) => links,
             Err(poisoned) => poisoned.into_inner(),
@@ -110,8 +119,7 @@ impl McpManager {
             Ok(errors) => errors,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let names: BTreeSet<String> = self
-            .config
+        let names: BTreeSet<String> = config
             .servers
             .keys()
             .cloned()
@@ -120,11 +128,10 @@ impl McpManager {
         names
             .into_iter()
             .map(|name| {
-                let configured = self.config.server(&name).is_some();
+                let configured = config.server(&name).is_some();
                 let link = links.get(&name);
                 McpServerInfo {
-                    transport: self
-                        .config
+                    transport: config
                         .server(&name)
                         .map(|config| config.transport_label().to_string())
                         .unwrap_or_else(|| "unknown".to_string()),
@@ -149,7 +156,7 @@ impl McpManager {
     /// 子进程，白白多一份开销）。已失效（`Stale` / `Closed`）的连接先关掉再重连。
     pub async fn connect(&self, name: &str) -> Result<ConnectedServer, McpError> {
         let config = self
-            .config
+            .config_snapshot()
             .server(name)
             .cloned()
             .ok_or_else(|| McpError::UnknownServer(name.to_string()))?;
@@ -414,9 +421,36 @@ impl McpManager {
         }
     }
 
+    /// 当前生效的配置快照（克隆：读锁不带出函数）。
+    fn config_snapshot(&self) -> McpConfig {
+        match self.config.read() {
+            Ok(config) => config.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     /// 配置原文（只读快照，供测试断言）。
-    pub fn config(&self) -> &McpConfig {
-        &self.config
+    pub fn config(&self) -> McpConfig {
+        self.config_snapshot()
+    }
+
+    /// 用新配置替换内存里的那份（GUI 写盘成功后调用），返回**需要重连才生效**的
+    /// Server 名。
+    ///
+    /// 换的只是「配置视图」：已有活连接一条都不动。理由是这个动作的语义是「我刚把
+    /// 配置改成这样」，而不是「请按新配置重启一切」——后者会杀掉用户的子进程、
+    /// 丢掉 Server 侧状态，且失败时连旧的也没了。面板拿到返回的那串名字后要明确
+    /// 提示「这些 Server 需要断开重连才生效」。
+    pub fn apply_config(&self, config: McpConfig) -> Vec<String> {
+        let connected: BTreeSet<String> = match self.links.read() {
+            Ok(links) => links.keys().cloned().collect(),
+            Err(poisoned) => poisoned.into_inner().keys().cloned().collect(),
+        };
+        match self.config.write() {
+            Ok(mut slot) => *slot = config,
+            Err(poisoned) => *poisoned.into_inner() = config,
+        }
+        connected.into_iter().collect()
     }
 }
 

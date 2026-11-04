@@ -182,6 +182,12 @@ async fn handle_request(peer: &Peer, state: &AppState, req: Request) {
         methods::mcp::DISCONNECT => mcp_api::disconnect(peer, state, &req).await,
         methods::mcp::TOOLS => mcp_api::tools(peer, state, &req).await,
         methods::mcp::CALL => mcp_api::call(peer, state, &req).await,
+        // M7 切片三：配置面板的写入口。三条方法都只碰 `mcp.json` 与内存配置快照，
+        // 活连接由 `apply_config` 之后由外壳按 `reconnect_required` 自己重连——
+        // 内核不替用户决定「改完就断你现有连接」。
+        methods::mcp::CONFIG_GET => mcp_api::config_get(peer, state, &req).await,
+        methods::mcp::CONFIG_UPSERT => mcp_api::config_upsert(peer, state, &req).await,
+        methods::mcp::CONFIG_REMOVE => mcp_api::config_remove(peer, state, &req).await,
 
         // 插件（P0 协议骨架）：10 个方法都真实路由到这里，但宿主尚未接线，
         // 统一回 6101（插件未装载 / 未加载），而不是落到下面的 -32601 兜底。

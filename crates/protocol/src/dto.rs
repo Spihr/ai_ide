@@ -3412,6 +3412,133 @@ pub struct McpCallResult {
 }
 
 // ---------------------------------------------------------------------------
+// MCP 配置读写（M7 切片三：`mcp.config_get` / `mcp.config_upsert` / `mcp.config_remove`）
+// ---------------------------------------------------------------------------
+//
+// 这一组与上面五条的差别在于「谁的数据」：上面报的是**内核的运行期视图**（`${ENV}`
+// 已展开、`disabled` 已生效、没配但连着的也列出来），这里是**磁盘上 `mcp.json` 的
+// 原文形状**。面板要回填表单就只能拿后者——拿运行期视图回填，会把
+// `${GITHUB_TOKEN}` 存成明文 token，把 `disabled` 的条目重新启用。
+
+/// 一个 Server 条目在 `mcp.json` 里的写法（`${ENV}` **不展开**）。
+///
+/// 字段与 `mcp.json` 一一对应，没有第二套命名：面板存什么，文件里就是什么。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpServerDraft {
+    /// Server 名（`mcpServers` 的 key）。
+    pub name: String,
+    /// `stdio` / `http` / `sse` / `streamable-http`；空串表示文件里不写 `type`
+    /// （由 `command` / `url` 推断）。
+    pub transport: String,
+    /// stdio：可执行文件，可含 `${ENV}`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub command: Option<String>,
+    /// stdio：命令行参数。
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// stdio：追加的环境变量（值可含 `${ENV}`）。
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
+    /// stdio：工作目录。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cwd: Option<String>,
+    /// http / sse：端点 URL。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub url: Option<String>,
+    /// http / sse：附加请求头（值可含 `${ENV}`，便于放 token）。
+    #[serde(default)]
+    pub headers: std::collections::BTreeMap<String, String>,
+    /// 文件里写了 `"disabled": true`：内核装载时跳过，但条目留在文件里。
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// `mcp.config_get` 参数：空对象即可（配置文件路径由内核按 `AI_IDE_MCP_CONFIG` /
+/// `%APPDATA%` 决定，不接受外壳指定——否则等于给了一个任意写文件的入口）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpConfigGetParams {}
+
+/// `mcp.config_get` 响应结果。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpConfigGetResult {
+    /// 配置文件绝对路径（面板要能显示「改的是哪个文件」）。
+    pub path: String,
+    /// 文件是否已存在（`false`：还没建过配置，面板应显示空态而不是报错）。
+    pub exists: bool,
+    /// 整份文件是否可解析。`false` 时 `servers` 为空、`error` 给出原因。
+    pub valid: bool,
+    /// 解析失败原因（`valid = true` 时为 `null`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub error: Option<String>,
+    /// 条目清单，按名字升序。
+    pub servers: Vec<McpServerDraft>,
+    /// 文件原文（美化后的 JSON）：面板可提供「查看 / 复制」，坏文件让用户手改。
+    pub raw_text: String,
+}
+
+/// `mcp.config_upsert` 参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpConfigUpsertParams {
+    /// 要写入的条目。
+    pub server: McpServerDraft,
+    /// 同名条目已存在时是否覆盖。`false`（默认）时遇到同名直接报错——
+    /// 「新增」不该悄悄顶掉已有配置，覆盖必须显式要求。
+    #[serde(default)]
+    pub replace: bool,
+}
+
+/// `mcp.config_upsert` 响应结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpConfigUpsertResult {
+    /// 配置文件绝对路径。
+    pub path: String,
+    /// 写入后的条目（原样回显，面板不必重读整个文件）。
+    pub server: McpServerDraft,
+    /// 本次是覆盖（`true`）还是新增（`false`）。
+    pub replaced: bool,
+    /// **需要断开重连才生效**的 Server 名：它们此刻有活连接，而活连接仍按旧配置跑。
+    pub reconnect_required: Vec<String>,
+    /// 不阻止写盘的告警（例如 `${ANDROID_HOME}` 本机未设置，要到连接时才暴露）。
+    pub warnings: Vec<String>,
+}
+
+/// `mcp.config_remove` 参数。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpConfigRemoveParams {
+    /// 要删掉的 Server 名。
+    pub server: String,
+}
+
+/// `mcp.config_remove` 响应结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct McpConfigRemoveResult {
+    /// 配置文件绝对路径。
+    pub path: String,
+    /// 文件里原本是否有这一条（`false` 表示幂等地删了个不存在的东西）。
+    pub removed: bool,
+    /// 是否顺带关掉了一条活连接。
+    ///
+    /// 删配置必须连着断：配置没了还留着子进程，就是一份谁也管不到的孤儿进程。
+    pub disconnected: bool,
+    /// 因这次删除而下架的工具数量。
+    pub removed_tools: u32,
+    /// 不阻止成功的告警（例如配置删了、进程却没能关掉，需要用户手动清理）。
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------
 // 插件宿主（P0 协议骨架）
 //
 // P0 只定协议，不装载进程：这些类型是空分支将来要填的**形状**，现在就被 ts-rs

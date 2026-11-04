@@ -58,8 +58,8 @@ pub use client::{
     connect_http, connect_stdio, request_timeout_error, ClientState, ConfigConnector, McpClient,
 };
 pub use config::{
-    default_config_path, expand_env, EnvSource, HttpServerConfig, McpConfig, McpServerConfig,
-    ProcessEnv, StdioServerConfig, CONFIG_PATH_ENV,
+    default_config_path, expand_env, EnvSource, HttpServerConfig, McpConfig, McpConfigFile,
+    McpServerConfig, McpServerEntry, ProcessEnv, StdioServerConfig, CONFIG_PATH_ENV,
 };
 pub use error::{ErrorClass, McpError};
 pub use http_transport::HttpTransport;

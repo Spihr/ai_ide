@@ -1476,6 +1476,25 @@ button {
 }
 
 /*
+ * M7 切片三：配置编辑区。
+ *
+ * 卡片独立出来是为了跟上面「清单与试跑」分开——这里是写文件，视觉上得像一块
+ * 要按「保存」才会生效的表单，而不是又一段列表。左边一条强调色边框就是这个用途。
+ */
+.mcp-config-form {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(120, 130, 145, 0.25);
+  border-left: 2px solid #8fb6e8;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.12);
+}
+
+.mcp-config-form .ai-field {
+  margin-bottom: 8px;
+}
+
+/*
  * P1：插件面板。
  *
  * 与 MCP 面板同一套底色，只补三处它独有的东西：插件头（名字 + 版本 + 状态标记）、

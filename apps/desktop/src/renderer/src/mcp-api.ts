@@ -1,8 +1,8 @@
 /**
- * M7 渲染侧 API 封装：把 `window.aiide.request` 收窄成 `mcp.*` 五个动作。
+ * M7 渲染侧 API 封装：把 `window.aiide.request` 收窄成 `mcp.*` 八个动作。
  *
  * 与 `git-api.ts` 同一套路——组件不拼方法名、不自己拼参数，错误码翻译也收在这里。
- * 内核给 MCP 单开了 `8001`~`8007` 一段错误码（见 `crates/core/src/mcp_api.rs`），
+ * 内核给 MCP 单开了 `8001`~`8008` 一段错误码（见 `crates/core/src/mcp_api.rs`），
  * 每一码的处置完全不同：
  *
  * - `8001` 要用户去改 `mcp.json`（名字写错了）；
@@ -10,7 +10,8 @@
  * - `8003` 只是「还没连」——UI 该给的是「连接」按钮，不是一段红色报错；
  * - `8004` / `8005` 是工具名写错与执行失败；
  * - `8006` 是超时；
- * - `8007` 是入参本身不是 JSON 对象。
+ * - `8007` 是入参本身不是 JSON 对象；
+ * - `8008` 是 `mcp.json` 读写失败或写进去会非法（配置面板专用）。
  *
  * 所以这里不只翻译成人话，还额外给出 `recoverable`：前两类需要用户动手，后几类
  * 往往是「再点一次」或「改参数」就能过去，面板据此决定要不要把整块变成红色。
@@ -21,10 +22,17 @@ import {
   type JsonValue,
   type McpCallParams,
   type McpCallResult,
+  type McpConfigGetParams,
+  type McpConfigGetResult,
+  type McpConfigRemoveParams,
+  type McpConfigRemoveResult,
+  type McpConfigUpsertParams,
+  type McpConfigUpsertResult,
   type McpConnectParams,
   type McpConnectResult,
   type McpDisconnectParams,
   type McpDisconnectResult,
+  type McpServerDraft,
   type McpServersParams,
   type McpServersResult,
   type McpToolsParams,
@@ -38,7 +46,8 @@ const MCP_ERROR_HINTS: Record<number, string> = {
   8004: '工具不存在：可能 Server 端已改名，试试点「刷新工具」。',
   8005: '工具执行失败：Server 明确返回了错误，正文里有它的原话。',
   8006: '调用超时：Server 没在期限内响应，可以重试或检查它是否卡住。',
-  8007: '参数非法：`arguments` 必须是 JSON 对象，`server` 与工具名至少要给一个。'
+  8007: '参数非法：`arguments` 必须是 JSON 对象，`server` 与工具名至少要给一个。',
+  8008: '配置文件读写失败：`mcp.json` 可能已损坏、只读，或这一条会让内核装载不了；原文见上行。'
 }
 
 /** 从主进程抛上来的错误文本里抠出 `[8002]` 这类协议码。 */
@@ -62,7 +71,7 @@ export function mcpHintForError(code: number): string {
  * 不可恢复的红色警告。
  */
 export function isConfigError(code: number | null): boolean {
-  return code === 8001 || code === 8002 || code === 8007
+  return code === 8001 || code === 8002 || code === 8007 || code === 8008
 }
 
 /** 把异常整理成「原文｜人话」；原文始终保留，否则用户贴不出可复现的报错。 */
@@ -176,5 +185,27 @@ export const mcpApi = {
       ...(input.server === undefined ? {} : { server: input.server }),
       tool: input.tool,
       arguments: input.args ?? {}
-    } satisfies McpCallParams) as Promise<McpCallResult>
+    } satisfies McpCallParams) as Promise<McpCallResult>,
+
+  /**
+   * 读 `mcp.json` 的原文形状（`${ENV}` **不展开**）。
+   *
+   * 回填表单只能用这一条：`servers()` 给的是运行期视图，`${GITHUB_TOKEN}` 在那里
+   * 已经变成真值，拿来回填就会把明文 token 写进配置文件。
+   */
+  configGet: (): Promise<McpConfigGetResult> =>
+    window.aiide.request(Methods.mcp.configGet, {} satisfies McpConfigGetParams) as Promise<McpConfigGetResult>,
+
+  /** 新增（`replace = false`）或覆盖一条 Server 配置。写盘前内核会全量校验。 */
+  configUpsert: (server: McpServerDraft, replace: boolean): Promise<McpConfigUpsertResult> =>
+    window.aiide.request(Methods.mcp.configUpsert, {
+      server,
+      replace
+    } satisfies McpConfigUpsertParams) as Promise<McpConfigUpsertResult>,
+
+  /** 删一条配置，并把它断掉（配置删了还留着进程就是孤儿）。 */
+  configRemove: (server: string): Promise<McpConfigRemoveResult> =>
+    window.aiide.request(Methods.mcp.configRemove, {
+      server
+    } satisfies McpConfigRemoveParams) as Promise<McpConfigRemoveResult>
 }

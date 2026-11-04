@@ -32,7 +32,7 @@ describe('错误码解析', () => {
   })
 
   it('每个 M7 错误码都有对应的人话', () => {
-    for (const code of [8001, 8002, 8003, 8004, 8005, 8006, 8007]) {
+    for (const code of [8001, 8002, 8003, 8004, 8005, 8006, 8007, 8008]) {
       expect(mcpHintForError(code).length).toBeGreaterThan(0)
     }
     // 未知码返回空串：调用方据此回落到原始 message，而不是编一句话。
@@ -44,6 +44,8 @@ describe('错误码解析', () => {
     expect(isConfigError(8001)).toBe(true)
     expect(isConfigError(8002)).toBe(true)
     expect(isConfigError(8007)).toBe(true)
+    // 配置写盘失败（`mcp.config_*` 专用）：改完文件才可能过去，重试没用
+    expect(isConfigError(8008)).toBe(true)
     // 未连接 / 工具不存在 / 执行失败 / 超时：可以靠交互恢复
     expect(isConfigError(8003)).toBe(false)
     expect(isConfigError(8004)).toBe(false)

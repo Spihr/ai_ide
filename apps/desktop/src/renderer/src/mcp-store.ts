@@ -12,9 +12,10 @@
 
 import { useSyncExternalStore } from 'react'
 
-import type { JsonValue, McpServerInfo, McpToolInfo } from '@ai-ide/shared-types'
+import type { JsonValue, McpConfigGetResult, McpServerInfo, McpToolInfo } from '@ai-ide/shared-types'
 
 import { callResultText, describeMcpError, mcpApi, parseToolArguments } from './mcp-api'
+import { buildServerDraft, type McpServerForm } from './mcp-config-form'
 
 /** 一次试跑的结果；`isError` 来自 Server（不是协议失败）。 */
 export interface McpCallView {
@@ -39,6 +40,17 @@ export interface McpState {
   argsText: string
   calling: boolean
   callResult: McpCallView | null
+  /**
+   * `mcp.json` 的原文视图（`mcp.config_get`）。
+   *
+   * 与 `servers` 分开存：那是运行期视图（`${ENV}` 已展开、含未配置的活连接），
+   * 这是落盘视图（原文、含注释外的全部字段）。配置表单只能吃后者，否则会把展开后
+   * 的明文 token 写回文件。
+   */
+  config: McpConfigGetResult | null
+  configLoading: boolean
+  /** 正在写盘（保存 / 删除共用）：两者都会整份重写文件，不能并发。 */
+  configSaving: boolean
 }
 
 function initialState(): McpState {
@@ -52,7 +64,10 @@ function initialState(): McpState {
     selectedTool: null,
     argsText: '{}',
     calling: false,
-    callResult: null
+    callResult: null,
+    config: null,
+    configLoading: false,
+    configSaving: false
   }
 }
 
@@ -214,6 +229,78 @@ export async function callSelectedTool(): Promise<boolean> {
     return true
   } catch (error) {
     setState({ calling: false, error: describeMcpError(error) })
+    return false
+  }
+}
+
+/**
+ * 拉配置原文。
+ *
+ * 与 `refreshMcp` 分开调用：进面板要的是清单（快），进「编辑」页才要原文（含
+ * `raw_text`，可能几十 KB）。默认不加载，点开编辑区再取。
+ */
+export async function loadMcpConfig(): Promise<boolean> {
+  if (state.configLoading) return false
+  setState({ configLoading: true, error: null })
+  try {
+    const config = await mcpApi.configGet()
+    setState({ configLoading: false, config })
+    return true
+  } catch (error) {
+    setState({ configLoading: false, error: describeMcpError(error) })
+    return false
+  }
+}
+
+/** 把一条表单写进 `mcp.json`。校验在 `buildServerDraft`，非法的连内核都不惊动。 */
+export async function saveMcpServer(form: McpServerForm, replace: boolean): Promise<boolean> {
+  if (state.configSaving) return false
+
+  const draft = buildServerDraft(form)
+  if (!draft.ok) {
+    setState({ error: draft.reason })
+    return false
+  }
+
+  setState({ configSaving: true, error: null, hint: null })
+  try {
+    const result = await mcpApi.configUpsert(draft.value, replace)
+    const warnings = result.warnings.length > 0 ? ` 注意：${result.warnings.join('；')}。` : ''
+    const reconnect =
+      result.reconnect_required.length > 0
+        ? `「${result.reconnect_required.join('」「')}」当前有活连接，仍在按旧配置跑，需要断开重连才生效。`
+        : ''
+    setState({
+      configSaving: false,
+      hint: `已${result.replaced ? '覆盖' : '写入'}「${result.server.name}」的配置。${reconnect}${warnings}`
+    })
+    await loadMcpConfig()
+    await refreshMcp()
+    return true
+  } catch (error) {
+    setState({ configSaving: false, error: describeMcpError(error) })
+    return false
+  }
+}
+
+/**
+ * 删一条配置。内核会连着把活连接断掉——配置没了却留着子进程就是孤儿进程，
+ * 谁都管不到。
+ */
+export async function deleteMcpServer(server: string): Promise<boolean> {
+  if (state.configSaving) return false
+  setState({ configSaving: true, error: null, hint: null })
+  try {
+    const result = await mcpApi.configRemove(server)
+    const parts = [result.removed ? `已从配置里删掉「${server}」。` : `配置里本来就没有「${server}」。`]
+    if (result.disconnected) parts.push(`顺带断开了它，下架 ${result.removed_tools} 个工具。`)
+    if (result.warnings.length > 0) parts.push(`注意：${result.warnings.join('；')}。`)
+    setState({ configSaving: false, hint: parts.join('') })
+    await loadMcpConfig()
+    await refreshMcp()
+    return true
+  } catch (error) {
+    setState({ configSaving: false, error: describeMcpError(error) })
     return false
   }
 }

@@ -36,6 +36,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::{json, Map, Value};
 
 use crate::error::McpError;
 
@@ -481,6 +482,318 @@ impl RawServer {
             headers,
             declared_sse,
         }))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 面向 GUI 的编辑面（`mcp.config_get` / `mcp.config_upsert` / `mcp.config_remove`）
+// ---------------------------------------------------------------------------
+//
+// 为什么编辑逻辑落在本模块而不是 `crates/core`：`mcp.json` 的格式、字段名、`${ENV}`
+// 语义与「哪些组合非法」全在这里，GUI 写盘必须复用**同一份**校验，否则迟早出现
+// 「面板能存、内核起不来」这种错配。这里刻意不引入第二套序列化结构——
+// [`McpServerEntry`] 只是 [`RawServer`] 的「不展开版本」，写回时逐项拼 `Value`，
+// 文件里我们不认识的键（`$schema`、别的 Server 的自定义字段）原样留着。
+
+/// 校验用的「什么环境变量都有值」的环境源。
+///
+/// GUI 写盘只该校验**结构**：用户写 `${GITHUB_TOKEN}` 是为了在真正跑 Server 的那台
+/// 机器上取值，本机没设这个变量不该阻止他把配置存下来（否则等于强迫他先配环境）。
+/// 变量是否真的存在，由 `mcp.connect` 阶段的真实环境去判定。
+struct LenientEnv;
+
+impl EnvSource for LenientEnv {
+    fn lookup(&self, _name: &str) -> Option<String> {
+        Some("<env>".to_string())
+    }
+}
+
+/// 一个待写入 `mcp.json` 的 Server 条目（**不做** `${ENV}` 展开）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct McpServerEntry {
+    /// Server 名（`mcpServers` 的 key）。
+    pub name: String,
+    /// `stdio` / `http` / `sse` / `streamable-http`；空串表示文件里不写 `type`。
+    pub transport: String,
+    /// stdio：可执行文件。原样保留，可能含 `${ENV}`。
+    pub command: Option<String>,
+    /// stdio：参数。
+    pub args: Vec<String>,
+    /// stdio：追加环境变量。
+    pub env: BTreeMap<String, String>,
+    /// stdio：工作目录。
+    pub cwd: Option<String>,
+    /// http / sse：端点。
+    pub url: Option<String>,
+    /// http / sse：附加请求头。
+    pub headers: BTreeMap<String, String>,
+    /// 文件里写了 `"disabled": true`：内核装载时跳过，但条目仍留在文件里。
+    pub disabled: bool,
+}
+
+impl McpServerEntry {
+    /// 从 `mcpServers` 里的一项还原（不展开环境变量）。
+    fn from_value(name: &str, value: &Value) -> Result<Self, McpError> {
+        let raw: RawServer = serde_json::from_value(value.clone())
+            .map_err(|err| McpError::Config(format!("Server `{name}` 结构不合法：{err}")))?;
+        // 文件里没写 `type` 时按 `command` / `url` 推断，与 [`RawServer::into_config`]
+        // 同一条规则：GUI 的下拉框要有东西可选，不能把「没写 type」显示成空。
+        let transport = match raw
+            .kind
+            .as_deref()
+            .map(|kind| kind.trim().to_ascii_lowercase())
+            .filter(|kind| !kind.is_empty())
+        {
+            Some(kind) => kind,
+            None if raw.command.is_some() => "stdio".to_string(),
+            None if raw.url.is_some() => "http".to_string(),
+            None => String::new(),
+        };
+        Ok(Self {
+            name: name.to_string(),
+            transport,
+            command: raw.command,
+            args: raw.args,
+            env: raw.env,
+            cwd: raw.cwd,
+            url: raw.url,
+            headers: raw.headers,
+            disabled: raw.disabled,
+        })
+    }
+
+    /// 拼回 `mcpServers` 里的一项。
+    ///
+    /// 只写**用户真的填了**的字段：GUI 里留空的 `cwd` / `headers` 不该在文件里留下一堆
+    /// `null` 与空对象——手改文件的人会误以为那是显式声明。
+    pub fn to_value(&self) -> Value {
+        let mut object = Map::new();
+        let kind = self.transport.trim().to_ascii_lowercase();
+        if !kind.is_empty() {
+            object.insert("type".to_string(), Value::String(kind));
+        }
+        if let Some(command) = self
+            .command
+            .as_deref()
+            .map(str::trim)
+            .filter(|command| !command.is_empty())
+        {
+            object.insert("command".to_string(), Value::String(command.to_string()));
+        }
+        if !self.args.is_empty() {
+            object.insert(
+                "args".to_string(),
+                Value::Array(self.args.iter().cloned().map(Value::String).collect()),
+            );
+        }
+        if !self.env.is_empty() {
+            object.insert("env".to_string(), string_map(&self.env));
+        }
+        if let Some(cwd) = self
+            .cwd
+            .as_deref()
+            .map(str::trim)
+            .filter(|cwd| !cwd.is_empty())
+        {
+            object.insert("cwd".to_string(), Value::String(cwd.to_string()));
+        }
+        if let Some(url) = self
+            .url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            object.insert("url".to_string(), Value::String(url.to_string()));
+        }
+        if !self.headers.is_empty() {
+            object.insert("headers".to_string(), string_map(&self.headers));
+        }
+        if self.disabled {
+            object.insert("disabled".to_string(), Value::Bool(true));
+        }
+        Value::Object(object)
+    }
+
+    /// 单条校验：只验这一条能不能被内核装载（变量按「都有值」处理）。
+    pub fn validate(&self) -> Result<(), McpError> {
+        validate_server_name(&self.name)?;
+        let mut servers = Map::new();
+        servers.insert(self.name.clone(), self.to_value());
+        let text = Value::Object(Map::from_iter([(
+            "mcpServers".to_string(),
+            Value::Object(servers),
+        )]))
+        .to_string();
+        McpConfig::parse_with_env(&text, &LenientEnv).map(|_| ())
+    }
+}
+
+fn string_map(values: &BTreeMap<String, String>) -> Value {
+    Value::Object(
+        values
+            .iter()
+            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .collect(),
+    )
+}
+
+/// `mcp.json` 的可编辑视图：读 → 改一条 → 全量校验 → 原子写回。
+///
+/// 「全量校验」指改完之后把**整个文件**再解析一遍：只校验被改的那一条是不够的，
+/// 因为写盘的目标是「内核下次启动能装载」，而装载是整体行为（有一条坏的就整份回退
+/// 空配置，见 [`McpConfig::load_default`] 的调用方）。
+pub struct McpConfigFile {
+    path: PathBuf,
+    root: Value,
+    existed: bool,
+}
+
+impl McpConfigFile {
+    /// 读文件；不存在时给出一个**空骨架**（不落盘，等真正 upsert 时才建文件）。
+    pub fn load(path: PathBuf) -> Result<Self, McpError> {
+        if !path.is_file() {
+            return Ok(Self {
+                path,
+                root: json!({ "mcpServers": {} }),
+                existed: false,
+            });
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|err| McpError::Config(format!("读取 {} 失败：{err}", path.display())))?;
+        if text.trim().is_empty() {
+            return Ok(Self {
+                path,
+                root: json!({ "mcpServers": {} }),
+                existed: true,
+            });
+        }
+        let root: Value = serde_json::from_str(&text)
+            .map_err(|err| McpError::Config(format!("mcp.json 不是合法 JSON：{err}")))?;
+        if !root.is_object() {
+            return Err(McpError::Config("mcp.json 顶层必须是 JSON 对象".into()));
+        }
+        Ok(Self {
+            path,
+            root,
+            existed: true,
+        })
+    }
+
+    /// 配置文件路径。
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// 读进来的时候文件是否已存在。
+    pub fn existed(&self) -> bool {
+        self.existed
+    }
+
+    /// 当前内容（美化后的 JSON 文本），供面板「查看 / 复制」用。
+    pub fn raw_text(&self) -> String {
+        serde_json::to_string_pretty(&self.root).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// 全部条目，按名字升序。
+    pub fn entries(&self) -> Result<Vec<McpServerEntry>, McpError> {
+        let servers = self.servers_snapshot()?;
+        servers
+            .iter()
+            .map(|(name, value)| McpServerEntry::from_value(name, value))
+            .collect()
+    }
+
+    /// 新增或覆盖一条。返回「原本是否已存在」。
+    ///
+    /// `replace = false` 时遇到同名直接拒绝：面板上的「新增」按钮不该悄悄顶掉别人的
+    /// 配置，覆盖必须是另一个显式动作。
+    pub fn upsert(&mut self, entry: &McpServerEntry, replace: bool) -> Result<bool, McpError> {
+        entry.validate()?;
+        let mut servers = self.servers_snapshot()?;
+        let existed = servers.contains_key(&entry.name);
+        if existed && !replace {
+            return Err(McpError::Config(format!(
+                "Server `{}` 已存在；要覆盖请用「保存」(替换) 而不是「新增」",
+                entry.name
+            )));
+        }
+        servers.insert(entry.name.clone(), entry.to_value());
+        self.set_servers(servers);
+        Ok(existed)
+    }
+
+    /// 删一条。返回「原本是否存在」。
+    pub fn remove(&mut self, name: &str) -> Result<bool, McpError> {
+        let mut servers = self.servers_snapshot()?;
+        let removed = servers.remove(name).is_some();
+        if removed {
+            self.set_servers(servers);
+        }
+        Ok(removed)
+    }
+
+    /// 全量校验：整份文件能不能被内核装载（环境变量按「都有值」处理）。
+    pub fn validate(&self) -> Result<McpConfig, McpError> {
+        McpConfig::parse_with_env(&self.raw_text(), &LenientEnv)
+    }
+
+    /// 用**真实进程环境**再解析一遍，用于给出「某个变量本机没设置」这类告警。
+    ///
+    /// 失败不代表配置非法（结构上可能完全合法），调用方应把它当提示而不是拦截。
+    pub fn validate_with_process_env(&self) -> Result<McpConfig, McpError> {
+        McpConfig::parse(&self.raw_text())
+    }
+
+    /// 原子写回：同目录 `*.tmp` → `rename`。
+    ///
+    /// 半截文件会让内核下次启动整份配置回退空表，而「把配置写坏」正是这个面板最该
+    /// 避免的后果；顺带保留缩进格式，让手改过的文件 diff 不至于全行变化。
+    pub fn save(&self) -> Result<(), McpError> {
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| {
+                McpError::Config(format!("创建目录 {} 失败：{err}", parent.display()))
+            })?;
+        }
+        let mut text = serde_json::to_string_pretty(&self.root)
+            .map_err(|err| McpError::Config(format!("序列化 mcp.json 失败：{err}")))?;
+        text.push('\n');
+        let temporary = self.path.with_extension("json.tmp");
+        std::fs::write(&temporary, text.as_bytes())
+            .map_err(|err| McpError::Config(format!("写入 {} 失败：{err}", temporary.display())))?;
+        if let Err(err) = std::fs::rename(&temporary, &self.path) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(McpError::Config(format!(
+                "替换 {} 失败：{err}",
+                self.path.display()
+            )));
+        }
+        Ok(())
+    }
+
+    fn servers_snapshot(&self) -> Result<BTreeMap<String, Value>, McpError> {
+        let Some(servers) = self.root.get("mcpServers") else {
+            return Ok(BTreeMap::new());
+        };
+        let Some(object) = servers.as_object() else {
+            return Err(McpError::Config("mcp.json 的 mcpServers 必须是对象".into()));
+        };
+        Ok(object
+            .iter()
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect())
+    }
+
+    fn set_servers(&mut self, servers: BTreeMap<String, Value>) {
+        let object = servers.into_iter().collect::<Map<String, Value>>();
+        // 顶层其它键原样保留：以后 `mcp.json` 真加了 `$schema` 之类，我们不该顺手删掉。
+        match self.root.as_object_mut() {
+            Some(root) => {
+                root.insert("mcpServers".to_string(), Value::Object(object));
+            }
+            None => {
+                self.root = json!({ "mcpServers": Value::Object(object) });
+            }
+        }
     }
 }
 

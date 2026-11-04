@@ -12,7 +12,6 @@ import {
   Methods,
   type AuditListParams,
   type AuditListResult,
-  type MessageSearchHit,
   type MessageView,
   type SessionAppendMessageParams,
   type SessionAppendMessageResult,

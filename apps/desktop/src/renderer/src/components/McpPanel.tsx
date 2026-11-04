@@ -12,11 +12,16 @@
  *    用户手写的——所以按钮先变「确认执行」，让人再扫一眼参数。
  *
  * 反方向不设确认：连接是只读发现（握手 + 列工具），刷新更是纯读。
+ *
+ * 面板底部嵌了 `McpConfigEditor`（M7 切片三）：清单与试跑是「用」，那块是「改」。
+ * 拆成独立组件而不是继续往这里堆，是因为两者的失败面不一样——这里的错是「连不上」，
+ * 那里的错是「文件写坏了」。
  */
 
 import { useEffect, useState } from 'react'
 
 import { serverStateLabel } from '../mcp-api'
+import { McpConfigEditor } from './McpConfigEditor'
 import {
   callSelectedTool,
   connectServer,
@@ -68,9 +73,9 @@ export function McpPanel(): React.JSX.Element {
     <div className="ai-section" data-testid="mcp-panel">
       <h3 className="ai-section__title">MCP Server</h3>
       <div className="ai-note">
-        Server 清单来自工作区外层的 <code>mcp.json</code>（内核自己读，面板只能连、不能加）。
-        连接之后它暴露的工具会以 <code>mcp__&lt;server&gt;__&lt;tool&gt;</code> 注入 Agent
-        注册表，和内置工具走同一条权限闸门。
+        Server 清单来自工作区外层的 <code>mcp.json</code>（内核自己读）。这里能连接、试跑，
+        也能在下方配置区直接改那份文件。连接之后它暴露的工具会以
+        <code>mcp__&lt;server&gt;__&lt;tool&gt;</code> 注入 Agent 注册表，和内置工具走同一条权限闸门。
       </div>
 
       <div className="ai-row">
@@ -102,7 +107,9 @@ export function McpPanel(): React.JSX.Element {
 
       {state.servers.length === 0 ? (
         <p className="panel__hint">
-          {state.loading ? '正在读取 Server 清单…' : '还没有配置任何 MCP Server：在 mcp.json 里加一条，再点刷新。'}
+          {state.loading
+            ? '正在读取 Server 清单…'
+            : '还没有配置任何 MCP Server：在下方「配置」里加一条，或直接改 mcp.json，再点刷新。'}
         </p>
       ) : (
         <div className="ai-list" data-testid="mcp-servers">
@@ -229,6 +236,8 @@ export function McpPanel(): React.JSX.Element {
           ) : null}
         </div>
       ) : null}
+
+      <McpConfigEditor />
     </div>
   )
 }

@@ -193,6 +193,12 @@ impl ErrorCode {
     pub const MCP_TIMEOUT: Self = Self(8006);
     /// 参数不可用：命名空间拆不开、`arguments` 不是对象、Server 名非法。
     pub const MCP_INVALID_PARAMS: Self = Self(8007);
+    /// 配置文件（`mcp.json`）读写失败或写进去会非法。
+    ///
+    /// 与 [`Self::MCP_INVALID_PARAMS`] 分开：那一条是「这次调用的参数不对」，改一下就
+    /// 能重试；这一条是「文件本身没写成」——磁盘只读、目录建不出来、或者改完之后整份
+    /// 配置会把内核下次启动打回空表。用户该做的是看 `data.reason` 决定改配置还是查磁盘。
+    pub const MCP_CONFIG_FAILED: Self = Self(8008);
 
     // --- Inline Edit（9xxx）------------------------------------------------
     //
@@ -375,6 +381,7 @@ mod tests {
             ErrorCode::MCP_CALL_FAILED,
             ErrorCode::MCP_TIMEOUT,
             ErrorCode::MCP_INVALID_PARAMS,
+            ErrorCode::MCP_CONFIG_FAILED,
         ];
         for (index, code) in codes.iter().enumerate() {
             let raw = code.as_i32();
@@ -391,6 +398,9 @@ mod tests {
         }
         assert_eq!(ErrorCode::MCP_SERVER_UNKNOWN.as_i32(), 8001);
         assert_eq!(ErrorCode::MCP_INVALID_PARAMS.as_i32(), 8007);
+        // M7 切片三：配置读写失败单开 8008，不复用 8007——「参数不对」与
+        // 「文件没写成」的处置是两件事（前者改参数重试，后者查磁盘 / 修配置）。
+        assert_eq!(ErrorCode::MCP_CONFIG_FAILED.as_i32(), 8008);
     }
 
     /// 插件错误码占 61xx：终端已占 6001-6004（上面那条撞号断言盯着），

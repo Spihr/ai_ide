@@ -11,10 +11,12 @@
 //! 「调用失败」「超时」的处置完全不同（前两条要用户改 `mcp.json`，第三条要 UI 补一个
 //! `mcp.connect`）。挤在四条码里，外壳只能靠 message 猜。
 
-use ai_ide_mcp::{split_namespaced_tool, McpError};
+use ai_ide_mcp::{split_namespaced_tool, McpConfigFile, McpError, McpServerEntry};
 use ai_ide_protocol::dto::{
-    McpCallParams, McpCallResult, McpConnectParams, McpConnectResult, McpDisconnectParams,
-    McpDisconnectResult, McpServersParams, McpServersResult, McpToolsParams, McpToolsResult,
+    McpCallParams, McpCallResult, McpConfigGetParams, McpConfigGetResult, McpConfigRemoveParams,
+    McpConfigRemoveResult, McpConfigUpsertParams, McpConfigUpsertResult, McpConnectParams,
+    McpConnectResult, McpDisconnectParams, McpDisconnectResult, McpServerDraft, McpServersParams,
+    McpServersResult, McpToolsParams, McpToolsResult,
 };
 use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
 use serde_json::{json, Value};
@@ -255,6 +257,299 @@ pub async fn call(peer: &Peer, state: &AppState, req: &Request) {
                 .await
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// M7 切片三：`mcp.json` 的读写（配置面板的后端）
+// ---------------------------------------------------------------------------
+
+/// 配置文件路径。
+///
+/// 取不到就报错，不猜默认位置：猜错了会把用户的配置写到另一个文件里，而面板还会
+/// 一脸正常地显示「已保存」。
+fn config_path() -> Result<std::path::PathBuf, ErrorObject> {
+    ai_ide_mcp::default_config_path().ok_or_else(|| {
+        ErrorObject::new(
+            ErrorCode::MCP_CONFIG_FAILED,
+            "无法确定 mcp.json 的位置：AI_IDE_MCP_CONFIG / APPDATA / XDG_CONFIG_HOME / HOME 都不可用",
+        )
+    })
+}
+
+/// 配置读写失败统一折成 `8008`，`data.reason` 带原文、`data.hint` 带下一步动作。
+///
+/// 不复用 [`error_of`]：那里把 `McpError::Config` 折成 `8002`（连接失败），而这里
+/// 压根没有连接这回事，用户该做的是修文件而不是重试。
+fn config_error(err: McpError, hint: &str) -> ErrorObject {
+    let reason = err.to_string();
+    ErrorObject::new(ErrorCode::MCP_CONFIG_FAILED, reason.clone())
+        .with_data(json!({ "reason": reason, "hint": hint }))
+}
+
+/// DTO → 待写条目。名字两端空白一律削掉：`" fs "` 与 `"fs"` 在 JSON 里是两个 key，
+/// 但用户眼里是同一个，留着空白只会造出「看着有、连不上」的重复条目。
+fn entry_of(draft: &McpServerDraft) -> McpServerEntry {
+    McpServerEntry {
+        name: draft.name.trim().to_string(),
+        transport: draft.transport.trim().to_string(),
+        command: draft.command.clone(),
+        args: draft.args.clone(),
+        env: draft.env.clone(),
+        cwd: draft.cwd.clone(),
+        url: draft.url.clone(),
+        headers: draft.headers.clone(),
+        disabled: draft.disabled,
+    }
+}
+
+/// 条目 → DTO（回填表单用）。
+fn draft_of(entry: &McpServerEntry) -> McpServerDraft {
+    McpServerDraft {
+        name: entry.name.clone(),
+        transport: entry.transport.clone(),
+        command: entry.command.clone(),
+        args: entry.args.clone(),
+        env: entry.env.clone(),
+        cwd: entry.cwd.clone(),
+        url: entry.url.clone(),
+        headers: entry.headers.clone(),
+        disabled: entry.disabled,
+    }
+}
+
+/// 写盘成功后把配置推进运行期内核，返回「有活连接、需重连才生效」的 Server 名。
+///
+/// 用**真实进程环境**解析：`${GITHUB_TOKEN}` 这类占位符要在这里换成真值，否则内存里
+/// 存的仍是占位符，下一次 `mcp.connect` 会照着它起一个不存在的命令。解析失败只记告警
+/// 不报错——文件已经写成功了，这件事不该被一个没设置的环境变量回滚。
+fn refresh_manager_config(
+    state: &AppState,
+    file: &McpConfigFile,
+    warnings: &mut Vec<String>,
+) -> Vec<String> {
+    let Some(manager) = state.mcp() else {
+        return Vec::new();
+    };
+    match file.validate_with_process_env() {
+        Ok(config) => manager.apply_config(config),
+        Err(err) => {
+            warnings.push(format!(
+                "配置已写入磁盘，但按当前进程环境解析失败（{err}）：内存里仍是旧配置，补齐环境变量后重启内核生效"
+            ));
+            Vec::new()
+        }
+    }
+}
+
+/// `mcp.config_get`：读 `mcp.json` 的原文形状（`${ENV}` 不展开）。
+pub async fn config_get(peer: &Peer, _state: &AppState, req: &Request) {
+    if let Err(err) = parse_params::<McpConfigGetParams>(req.params.as_ref()) {
+        return peer.respond_error(&req.id, &err).await;
+    }
+    let path = match config_path() {
+        Ok(path) => path,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let display = path.display().to_string();
+    let result = match McpConfigFile::load(path.clone()) {
+        Ok(file) => match file.entries() {
+            Ok(entries) => McpConfigGetResult {
+                path: display,
+                exists: file.existed(),
+                valid: true,
+                error: None,
+                servers: entries.iter().map(draft_of).collect(),
+                raw_text: file.raw_text(),
+            },
+            // 整份能解析、但某一条结构不对：仍把原文与错误一起回去，面板才能指出
+            // 是哪一条坏了（不然用户只看到一片空白）。
+            Err(err) => McpConfigGetResult {
+                path: display,
+                exists: file.existed(),
+                valid: false,
+                error: Some(err.to_string()),
+                servers: Vec::new(),
+                raw_text: file.raw_text(),
+            },
+        },
+        // 文件本身坏了（JSON 语法错、顶层不是对象）：**不报协议错误**，当成一条可读的
+        // 诊断结果回给面板。回 -32603 只会让面板整块空白，而这里恰恰最需要显示原文。
+        Err(err) => McpConfigGetResult {
+            path: display,
+            exists: path.is_file(),
+            valid: false,
+            error: Some(err.to_string()),
+            servers: Vec::new(),
+            raw_text: std::fs::read_to_string(&path).unwrap_or_default(),
+        },
+    };
+    peer.respond(&req.id, &result).await;
+}
+
+/// `mcp.config_upsert`：新增 / 覆盖一条 Server。
+pub async fn config_upsert(peer: &Peer, state: &AppState, req: &Request) {
+    let params: McpConfigUpsertParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let path = match config_path() {
+        Ok(path) => path,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    // 坏文件上绝不盲写：`load` 对坏文件是 `Err`，若在这里当成空骨架继续走，`save`
+    // 就会把用户手写的整份配置替换成「只有这一条」——直接抹掉别人的配置。
+    let mut file = match McpConfigFile::load(path) {
+        Ok(file) => file,
+        Err(err) => {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &config_error(err, "mcp.json 已损坏，先修好它再保存"),
+                )
+                .await
+        }
+    };
+
+    let entry = entry_of(&params.server);
+    let replaced = match file.upsert(&entry, params.replace) {
+        Ok(replaced) => replaced,
+        Err(err) => {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &config_error(
+                        err,
+                        "stdio 需要 command，http / sse 需要 url；同名覆盖请用 replace",
+                    ),
+                )
+                .await
+        }
+    };
+
+    // 写盘前全量校验：面板的目标是「内核下次启动能装载」，而装载是整体行为——留着
+    // 一个坏条目，整份配置都会被回退成空表。所以宁可不写，也不能写进一份装不上的文件。
+    if let Err(err) = file.validate() {
+        return peer
+            .respond_error(
+                &req.id,
+                &config_error(err, "整份文件都要能被内核装载，先修掉其他不合法条目"),
+            )
+            .await;
+    }
+    let display = file.path().display().to_string();
+    if let Err(err) = file.save() {
+        return peer
+            .respond_error(
+                &req.id,
+                &config_error(err, "检查文件是否只读、目录是否可写"),
+            )
+            .await;
+    }
+
+    let mut warnings = Vec::new();
+    // 只报「被改的这一条」需要重连：其他活连接的配置没动，列进去只是噪音。
+    let reconnect_required: Vec<String> = refresh_manager_config(state, &file, &mut warnings)
+        .into_iter()
+        .filter(|name| name == &entry.name)
+        .collect();
+
+    peer.respond(
+        &req.id,
+        &McpConfigUpsertResult {
+            path: display,
+            server: draft_of(&entry),
+            replaced,
+            reconnect_required,
+            warnings,
+        },
+    )
+    .await;
+}
+
+/// `mcp.config_remove`：删一条 Server，并把它断掉。
+pub async fn config_remove(peer: &Peer, state: &AppState, req: &Request) {
+    let params: McpConfigRemoveParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let path = match config_path() {
+        Ok(path) => path,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let mut file = match McpConfigFile::load(path) {
+        Ok(file) => file,
+        Err(err) => {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &config_error(err, "mcp.json 已损坏，先修好它再删除"),
+                )
+                .await
+        }
+    };
+
+    let removed = match file.remove(&params.server) {
+        Ok(removed) => removed,
+        Err(err) => {
+            return peer
+                .respond_error(&req.id, &config_error(err, "mcpServers 必须是对象"))
+                .await
+        }
+    };
+    let display = file.path().display().to_string();
+    let mut warnings = Vec::new();
+
+    if removed {
+        if let Err(err) = file.validate() {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &config_error(err, "删掉这一条后整份文件仍不合法，先修掉其他条目"),
+                )
+                .await;
+        }
+        if let Err(err) = file.save() {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &config_error(err, "检查文件是否只读、目录是否可写"),
+                )
+                .await;
+        }
+    }
+
+    // 先断开、再换内存配置：`disconnect` 靠内存配置判断「这个名字是否存在」，先换掉
+    // 再去断，就会把一条活连接报成 8001 未知 Server，然后留下一个孤儿进程。
+    let mut disconnected = false;
+    let mut removed_tools = 0;
+    if let Some(manager) = state.mcp() {
+        match manager.disconnect(&params.server).await {
+            Ok((closed, tools)) => {
+                disconnected = closed;
+                removed_tools = tools;
+            }
+            // 配置里没有、也没连过：与 `mcp.disconnect` 同口径按幂等处理。
+            Err(McpError::UnknownServer(_)) => {}
+            Err(err) => warnings.push(format!(
+                "配置已删除，但断开连接失败（{err}）：可能有孤儿进程残留，请在任务管理器确认"
+            )),
+        }
+        if removed {
+            refresh_manager_config(state, &file, &mut warnings);
+        }
+    }
+
+    peer.respond(
+        &req.id,
+        &McpConfigRemoveResult {
+            path: display,
+            removed,
+            disconnected,
+            removed_tools,
+            warnings,
+        },
+    )
+    .await;
 }
 
 /// 解析目标：`server` 显式给出，或从全名里拆。

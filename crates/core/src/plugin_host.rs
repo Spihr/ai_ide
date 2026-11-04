@@ -968,9 +968,9 @@ impl FsHostApi {
         let max_bytes = max_bytes.min(MAX_READ_WINDOW_BYTES);
         let offset = match params.get("offset") {
             None | Some(Value::Null) => 0,
-            Some(value) => value
-                .as_u64()
-                .ok_or_else(|| HostApiError::invalid_params("offset 必须是不小于 0 的整数（字节）"))?,
+            Some(value) => value.as_u64().ok_or_else(|| {
+                HostApiError::invalid_params("offset 必须是不小于 0 的整数（字节）")
+            })?,
         };
         // 二进制资产（FBX / GLB / 图片）没法走 `from_utf8_lossy`：占位符会毁掉字节。
         // 写侧早有 `base64`，读侧缺它就只能「读不了自己写的文件」，因此对齐同一套口径。
@@ -2916,7 +2916,11 @@ mod tests {
         assert_eq!(tail["eof"], true);
         assert_eq!(tail["truncated"], false);
         let mut joined = BASE64.decode(encoded).expect("解第一片");
-        joined.extend(BASE64.decode(tail["content"].as_str().unwrap()).expect("解第二片"));
+        joined.extend(
+            BASE64
+                .decode(tail["content"].as_str().unwrap())
+                .expect("解第二片"),
+        );
         assert_eq!(joined, blob, "分片拼回来必须与源文件一致");
 
         std::fs::remove_dir_all(&root).ok();
@@ -3529,17 +3533,23 @@ mod tests {
         api.notify("demo", "host/view.refresh", &json!({ "viewId": "outline" }))
             .expect("rev 可省");
         let seen = shell.taken();
-        assert_eq!(seen.last().map(|item| item.1["rev"].clone()), Some(json!(0)));
+        assert_eq!(
+            seen.last().map(|item| item.1["rev"].clone()),
+            Some(json!(0))
+        );
 
         // 内核侧也能直接推（`announce_shell_view`）。
         api.announce_shell_view("demo", "outline", 8);
         assert_eq!(
             shell.taken().last().cloned(),
-            Some((PLUGIN_VIEW.to_string(), json!({
-                "pluginId": "demo",
-                "viewId": "outline",
-                "rev": 8
-            })))
+            Some((
+                PLUGIN_VIEW.to_string(),
+                json!({
+                    "pluginId": "demo",
+                    "viewId": "outline",
+                    "rev": 8
+                })
+            ))
         );
 
         std::fs::remove_dir_all(&root).ok();
@@ -3574,7 +3584,11 @@ mod tests {
             )
             .expect_err("负 rev");
         assert_eq!(err.code, HostApiError::INVALID_PARAMS);
-        assert!(shell.taken().is_empty(), "畸形参数不得外泄：{:?}", shell.taken());
+        assert!(
+            shell.taken().is_empty(),
+            "畸形参数不得外泄：{:?}",
+            shell.taken()
+        );
 
         std::fs::remove_dir_all(&root).ok();
     }

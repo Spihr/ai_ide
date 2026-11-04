@@ -121,7 +121,11 @@ describe('checkRendererCall', () => {
       Methods.mcp.connect,
       Methods.mcp.disconnect,
       Methods.mcp.tools,
-      Methods.mcp.call
+      Methods.mcp.call,
+      // 配置面的三条：面板从「只能连」放开到「能改」，边界在下面那条用例里。
+      Methods.mcp.configGet,
+      Methods.mcp.configUpsert,
+      Methods.mcp.configRemove
     ]
 
     for (const method of methods) {
@@ -233,11 +237,16 @@ describe('checkRendererCall', () => {
   })
 
   /*
-   * MCP 的「配置面」不进白名单：面板只能连 `mcp.json` 里已有的 Server，不能自己
-   * 塞一个进去。这条用例钉的就是「UI 拿不到改配置 / 绕过已连接清单」的能力。
+   * 配置面放行的是三条**定名**方法：`config_get` / `config_upsert` / `config_remove`，
+   * 参数只有一份 `McpServerDraft`（name / transport / command / args / env / url /
+   * headers / cwd / disabled），内核按结构化字段写回 `mcp.json`。
+   *
+   * 这条用例钉住边界：UI 仍然拿不到「注册/安装/任意改写」的口子——`mcp.register`、
+   * `mcp.install` 这类方法协议里就不存在，写盘路径只有那三条，且由内核校验与落盘
+   * （含同名拒写 `8008`、原子替换、备份），渲染进程不接触文件路径。
    */
-  it('不放行 MCP 的配置面方法（Server 清单只能来自 mcp.json）', () => {
-    const methods = ['mcp.register', 'mcp.config', 'mcp.upsert', 'mcp.install']
+  it('不放行 MCP 的注册与安装方法（写盘只走三条 config 方法）', () => {
+    const methods = ['mcp.register', 'mcp.install', 'mcp.uninstall', 'mcp.config', 'mcp.upsert']
 
     for (const method of methods) {
       expect(checkRendererCall(method).allowed, `${method} 不应被放行`).toBe(false)
@@ -346,6 +355,11 @@ describe('checkRendererCall', () => {
       'lsp.stop',
       'lsp.sync',
       'mcp.call',
+      // M7 切片三：配置面板的三条写方法。放行的前提是「参数是结构化字段、路径与
+      // 原子写由内核负责」——渲染进程只说想改哪个 Server，不碰文件名与写入方式。
+      'mcp.config_get',
+      'mcp.config_remove',
+      'mcp.config_upsert',
       'mcp.connect',
       'mcp.disconnect',
       'mcp.servers',

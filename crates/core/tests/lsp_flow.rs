@@ -168,10 +168,11 @@ fn capabilities_advertise_all_five_lsp_methods() {
     // 91 → 93：缺口第五批补 `git.conflict_read` / `git.conflict_resolve`（合并冲突），
     // 冲突解析与解决在 `crates/git` 真跑，7013 / 7014 是独立错误码。
     // 93 → 94：缺口第六批补 `session.search_messages`（消息级全文检索）。
+    // 94 → 97：M7 切片三补 MCP 配置面三条（config_get / config_upsert / config_remove）。
     assert_eq!(
         capabilities.len(),
-        94,
-        "能力总数应为 94（74 + lsp 五项 + plugin.load_many + Git 深化九项 + 单 hunk 暂存两项 + 冲突解决两项 + 消息检索一项），实际 {}",
+        97,
+        "能力总数应为 97（74 + lsp 五项 + plugin.load_many + Git 深化九项 + 单 hunk 暂存两项 + 冲突解决两项 + 消息检索一项 + MCP 配置三条），实际 {}",
         capabilities.len()
     );
 }

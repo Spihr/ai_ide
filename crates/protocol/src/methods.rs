@@ -244,6 +244,16 @@ pub mod mcp {
     pub const TOOLS: &str = "mcp.tools";
     /// 调用一个 MCP 工具（原始名或全名都接受）。
     pub const CALL: &str = "mcp.call";
+    /// 读 `mcp.json` 的可编辑视图（条目字段 + 原文 + 路径）。
+    ///
+    /// 为什么读也要单独一条：`mcp.servers` 报的是**运行期视图**（已展开 `${ENV}`、
+    /// 丢掉了 `disabled` 与写盘顺序），拿它回填表单会把 `${GITHUB_TOKEN}` 存成明文
+    /// token。配置面板必须看「文件里怎么写的」，而不是「内核理解成了什么」。
+    pub const CONFIG_GET: &str = "mcp.config_get";
+    /// 新增或覆盖一条 Server 配置并写回 `mcp.json`（写盘前全量校验）。
+    pub const CONFIG_UPSERT: &str = "mcp.config_upsert";
+    /// 从 `mcp.json` 删掉一条 Server 配置（顺手断开它的活连接）。
+    pub const CONFIG_REMOVE: &str = "mcp.config_remove";
 }
 
 /// 插件宿主（P0 协议骨架）。
@@ -476,6 +486,11 @@ pub const IMPLEMENTED: &[&str] = &[
     mcp::DISCONNECT,
     mcp::TOOLS,
     mcp::CALL,
+    // M7 切片三：MCP 配置面板的读写（`mcp.json` 的增删改，实现在 `crates/mcp`
+    // 的 `McpConfigFile`，dispatch 已接线）。能力数 94 → 97。
+    mcp::CONFIG_GET,
+    mcp::CONFIG_UPSERT,
+    mcp::CONFIG_REMOVE,
     // P0 插件协议骨架：方法名与 DTO 先行，dispatch 分支如实返回 6101。
     // 这不算虚报——能力清单的语义是「可路由」，不是「业务已实现」。
     plugin::LIST,
@@ -519,9 +534,11 @@ mod tests {
     #[test]
     fn implemented_list_covers_core_m1_m2_agent_domains() {
         // 缺口第四批补了两个单 hunk 暂存方法后 89 → 91；缺口第五批再补两个冲突
-        // 解决方法后 91 → 93；缺口第六批补对话正文检索后 93 → 94。这个数与
-        // `core.hello` 回报的能力数、以及 `crates/core/tests/lsp_flow.rs` 的断言必须一致。
-        assert_eq!(IMPLEMENTED.len(), 94);
+        // 解决方法后 91 → 93；缺口第六批补对话正文检索后 93 → 94；M7 切片三补
+        // MCP 配置读写三条（config_get / config_upsert / config_remove）后 94 → 97。
+        // 这个数与 `core.hello` 回报的能力数、以及 `crates/core/tests/lsp_flow.rs`
+        // 的断言必须一致。
+        assert_eq!(IMPLEMENTED.len(), 97);
         assert!(IMPLEMENTED.contains(&"core.ping"));
         assert!(IMPLEMENTED.contains(&"$/cancelRequest"));
         assert!(IMPLEMENTED.contains(&"workspace.read_file"));
@@ -684,12 +701,13 @@ mod tests {
         // 缺口第二批 Git 深化补九个（checkout / fetch / pull / push / stash 系列）后 89；
         // 缺口第四批补两个单 hunk 暂存（stage_hunk / unstage_hunk）后 91；
         // 缺口第五批补两个冲突解决（conflict_read / conflict_resolve）后 93；
-        // 缺口第六批补 `session.search_messages` 后 94，待接线仍为 0。
-        assert_eq!(IMPLEMENTED.len(), 94, "缺口第六批后应为 94 个已接线方法");
+        // 缺口第六批补 `session.search_messages` 后 94；M7 切片三补 MCP 配置
+        // 读写的三条后 97，待接线仍为 0。
+        assert_eq!(IMPLEMENTED.len(), 97, "M7 切片三后应为 97 个已接线方法");
         assert_eq!(DECLARED_NOT_IMPLEMENTED.len(), 0);
         assert_eq!(
-            total, 94,
-            "应恰好覆盖协议里定义的全部 94 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个与消息检索一个）"
+            total, 97,
+            "应恰好覆盖协议里定义的全部 97 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个与 MCP 配置读写三个）"
         );
     }
 

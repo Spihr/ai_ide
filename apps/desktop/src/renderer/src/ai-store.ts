@@ -612,10 +612,29 @@ export async function removeProvider(providerId: string): Promise<boolean> {
   }
 }
 
-export async function testProvider(providerId: string | null): Promise<void> {
+/** 连接测试用的内联配置：来自表单当前值，允许「没保存也先试一次」。 */
+export interface ProviderTestDraft {
+  protocol: ProviderProtocol
+  base_url: string
+  api_key?: string | null
+}
+
+export async function testProvider(
+  providerId: string | null,
+  draft?: ProviderTestDraft
+): Promise<void> {
   setState({ test: { running: true, ok: null, text: null } })
   try {
-    const result = await aiApi.testProvider(providerId)
+    const result = await aiApi.testProvider(
+      providerId,
+      draft === undefined
+        ? undefined
+        : {
+            protocol: draft.protocol,
+            base_url: draft.base_url,
+            api_key: draft.api_key ?? null
+          }
+    )
     setState({
       test: {
         running: false,

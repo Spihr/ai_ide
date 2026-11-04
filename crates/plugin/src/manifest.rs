@@ -733,9 +733,7 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
         match tool.risk {
             PluginToolRisk::Read => {}
             PluginToolRisk::Write => {
-                if capabilities.is_some()
-                    && !normalized_caps.iter().any(|cap| cap == "fs.write")
-                {
+                if capabilities.is_some() && !normalized_caps.iter().any(|cap| cap == "fs.write") {
                     errors.push(Violation::manifest(
                         format!("$.tools[{index}].risk"),
                         format!(
@@ -772,9 +770,7 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
         match command.risk {
             PluginToolRisk::Read => {}
             PluginToolRisk::Write => {
-                if capabilities.is_some()
-                    && !normalized_caps.iter().any(|cap| cap == "fs.write")
-                {
+                if capabilities.is_some() && !normalized_caps.iter().any(|cap| cap == "fs.write") {
                     errors.push(Violation::manifest(
                         format!("$.commands[{index}].risk"),
                         format!(
@@ -1373,7 +1369,9 @@ fn check_path_field(
     else {
         errors.push(Violation::manifest(
             path,
-            format!("pathField = {field} 不在 {schema_label}.properties 中 —— 闸门取不到该路径参数"),
+            format!(
+                "pathField = {field} 不在 {schema_label}.properties 中 —— 闸门取不到该路径参数"
+            ),
         ));
         return;
     };
@@ -1857,7 +1855,9 @@ mod tests {
         }]);
         let errors = validate(&root, &missing).expect_err("pathField 指向不存在的字段必须拒装");
         assert!(
-            errors.iter().any(|error| error.path == "$.commands[0].pathField"),
+            errors
+                .iter()
+                .any(|error| error.path == "$.commands[0].pathField"),
             "字段不存在未报出：{errors:?}"
         );
 

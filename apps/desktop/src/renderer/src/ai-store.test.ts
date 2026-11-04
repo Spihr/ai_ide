@@ -407,6 +407,30 @@ describe('连接测试', () => {
     expect(state.test.ok).toBe(false)
     expect(state.test.text).toContain('鉴权失败')
   })
+
+  it('带表单当前值测试时把 override 发给内核（改了地址不必先保存）', async () => {
+    await testProvider(PROVIDER_ID, {
+      protocol: 'openai_chat_completions',
+      base_url: 'https://gw.example.com/v1',
+      api_key: 'sk-draft'
+    })
+
+    const params = callsOf(Methods.provider.test)[0]?.params
+    expect(params?.provider_id).toBe(PROVIDER_ID)
+    expect(params?.override).toEqual({
+      protocol: 'openai_chat_completions',
+      base_url: 'https://gw.example.com/v1',
+      api_key: 'sk-draft'
+    })
+  })
+
+  it('不带表单值时只发 provider_id，override 为 null', async () => {
+    await testProvider(PROVIDER_ID)
+
+    const params = callsOf(Methods.provider.test)[0]?.params
+    expect(params?.provider_id).toBe(PROVIDER_ID)
+    expect(params?.override).toBeNull()
+  })
 })
 
 describe('对话', () => {

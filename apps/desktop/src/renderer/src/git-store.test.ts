@@ -45,7 +45,6 @@ import {
   getGitState,
   groupEntries,
   initGit,
-  loadConflict,
   refreshGit,
   reloadConflict,
   resetGitState,

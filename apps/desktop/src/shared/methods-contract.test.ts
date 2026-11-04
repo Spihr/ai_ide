@@ -327,6 +327,10 @@ describe('协议常量', () => {
       'mcp.disconnect',
       'mcp.tools',
       'mcp.call',
+      // M7 切片三：MCP 配置面三条（crates/core dispatch 已接线，写回 mcp.json）。
+      'mcp.config_get',
+      'mcp.config_upsert',
+      'mcp.config_remove',
       // 插件系统 P0：10 个方法能路由（dispatch 有分支），但统一回 6101。
       // 能力清单的语义是「可路由」而非「业务已实现」，所以这 10 项必须在内。
       // P5 切片二补第 11 项：plugin.command 已是真实现（命令网关）。
@@ -358,8 +362,8 @@ describe('协议常量', () => {
     // 能力数 74 → 79：lsp 五项进清单；79 → 80：P5 切片八补 plugin.load_many；
     // 80 → 89：缺口第二批补 Git 深化（checkout / fetch / pull / push / stash 五项）；
     // 89 → 93：缺口第四、五批补单 hunk 暂存两项与冲突按侧解决两项；
-    // 93 → 94：缺口第六批补消息级检索（session.search_messages）。
-    expect(IMPLEMENTED_METHODS).toHaveLength(94)
+    // 94 → 97：M7 切片三补 MCP 配置面三条（config_get / config_upsert / config_remove）。
+    expect(IMPLEMENTED_METHODS).toHaveLength(97)
     for (const method of DECLARED_NOT_IMPLEMENTED_METHODS) {
       // 虚报能力会让外壳照单调进一片 -32601，互斥关系必须钉死。
       expect(IMPLEMENTED_METHODS as readonly string[]).not.toContain(method)
