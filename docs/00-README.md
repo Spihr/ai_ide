@@ -27,6 +27,9 @@
 | [14-插件系统设计.md](./14-插件系统设计.md) | 插件系统设计（**P0–P5 已落地**）：子进程 + stdio 形态选型、包规范与清单校验、`plugin.*` 网关与 6xxx 错误码、宿主 API 能力矩阵、四道闸门与配额、Agent 工具注入、接线清单、P0–P5 里程碑；配套可运行原型 `demo-plugin-system/`（12/12 场景通过） |
 | [15-M8-验收报告.md](./15-M8-验收报告.md) | M8 实测验收：打包链路重打（含 M7）、`verify:package` 11 项、`e2e:m8` 隔离用户配置 13 项断言逐条结果、未做项（NSIS 安装 / 卸载 / 运行库 / 签名）、踩坑记录与后续待办 |
 | [19-M8-离线打包说明.md](./19-M8-离线打包说明.md) | 离线 / 受限网络打包：electron-builder 不读 `.npmrc` 的成因、本地 electronDist + builder 镜像两条绕行、`package:dir:offline` / `dist:offline` 命令、排障表与验证记录 |
+| [25-多Agent与对话式开发差距分析.md](./25-多Agent与对话式开发差距分析.md) | 多 Agent / 对话式开发现状调查（2026-11-30）：97 方法能力面、单 Agent 运行时事实、DSH / Claude Code / WorkBuddy 对标、同类 12 条基线命中 3 条、M9 路线图与建议的第一刀 |
+| [26-M9-多Agent与对话式开发方案.md](./26-M9-多Agent与对话式开发方案.md) | M9 施工图：ADR、目标架构、协议 / 数据模型 / 事件面、P0–P2 任务级 WBS（44 个工作包 / 85.5 人日）、排期、测试与回滚 |
+| [27-M9-P0-实施记录.md](./27-M9-P0-实施记录.md) | M9 P0 切片一实施记录（2026-12-01）：协议 98 方法 / 迁移 0005 / Runtime 落库 / 验证结果与本机环境注意 |
 
 ## 实现状态（截至 2026-10-25）
 
@@ -81,7 +84,7 @@
 
 ### 尚未实现（截至 2026-10-26）
 
-- 协议面：`IMPLEMENTED` 现为 **89** 项（P5 切片八补 `plugin.load_many` 后从 79 涨到 80；缺口第二批补 `git.checkout` / `fetch` / `pull` / `push` / `stash` / `stash_list` / `stash_pop` / `stash_apply` / `stash_drop` 九项后 80 → 89，`DECLARED_NOT_IMPLEMENTED` 为空表；`terminal.*` / `git.*` / `mcp.*` / `plugin.*` / `lsp.*` / `search.symbols` / `inline_edit.propose` 均已进常量表并由 `crates/core` 接线，本文旧版把这几组写作「未进协议常量表」属倒挂，已订正）；`core.log` 已闭合成**双向**通道：内核 `CoreLogLayer` 主动推送 → 主进程映射 → 落盘 `core-shell-*.log` → 渲染端订阅 → 状态栏最近一行；`workspace.indexed` 已闭环（后台索引完成 emit，外壳订阅写回统计与就绪态；能力表现以 89 为准）
+- 协议面：`IMPLEMENTED` 现为 **98** 项（M9 P0 补 `agent.list` 后 97 → 98；`DECLARED_NOT_IMPLEMENTED` 为空表；`terminal.*` / `git.*` / `mcp.*` / `plugin.*` / `lsp.*` / `search.symbols` / `inline_edit.propose` / `agent.*` 均已进常量表并由 `crates/core` 接线）；`core.log` 已闭合成**双向**通道：内核 `CoreLogLayer` 主动推送 → 主进程映射 → 落盘 `core-shell-*.log` → 渲染端订阅 → 状态栏最近一行；`workspace.indexed` 已闭环（后台索引完成 emit，外壳订阅写回统计与就绪态；能力表现以 98 为准）
 - 模块：`parser`（tree-sitter 符号表尚未引入，`search.symbols` 走的是自研文本抽取）
 - 界面：列表与审计分页加载、消息级分叉入口未开工；已接入渲染端的有 M2 Provider 配置 / 对话面板、M3 `@` 补全与引用 chip、M4 Agent 运行面板与审批卡片、M5 会话 / 检查点 / 权限面板、M6 终端与 Git 面板（变更分组 / diff / 暂存 / 提交，本地与远端分支列表 + 切换 + 新建、fetch / pull / push 与失败码引导、stash 保存 / 列表 / pop / apply / drop，drop 与强制推送二次确认）、M7 MCP 面板、符号浮层（`Ctrl+T`）、Inline Edit 浮层（`Ctrl+K`）、Tab 补全（`tab-completion.ts` + `CodeEditor.tsx`，索引符号与 LSP 两路候选，无候选不拦缩进）与 LSP 状态 / 重启命令
 - LSP 侧：语言服务器需本机自备（按 `crates/lsp/src/registry.rs` 探测并探测失败即降级为「不可用」，未内置下载 / 安装）；格式化、重命名、代码动作等未接 Monaco provider；多根工作区只起工作区根那一份连接
