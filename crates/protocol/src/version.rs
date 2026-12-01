@@ -10,7 +10,7 @@ use std::str::FromStr;
 use ts_rs::TS;
 
 /// 当前协议版本字面量，便于写进日志与握手报文。
-pub const PROTOCOL_VERSION: &str = "1.0";
+pub const PROTOCOL_VERSION: &str = "1.1";
 
 /// 结构化的协议版本。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, TS)]
@@ -22,7 +22,7 @@ pub struct ProtocolVersion {
 
 impl ProtocolVersion {
     /// 当前内核实现的版本。
-    pub const CURRENT: Self = Self::new(1, 0);
+    pub const CURRENT: Self = Self::new(1, 1);
 
     pub const fn new(major: u32, minor: u32) -> Self {
         Self { major, minor }

@@ -822,6 +822,8 @@ fn to_message_view(message: &Message) -> MessageView {
         tool_call_id: message.tool_call_id.clone(),
         model_ref: message.model_ref.clone(),
         usage: message.usage.clone(),
+        agent_id: message.agent_id.clone(),
+        run_id: message.run_id.clone(),
         created_at_ms: message.created_at,
     }
 }

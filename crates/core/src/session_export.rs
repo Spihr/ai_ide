@@ -314,6 +314,8 @@ mod tests {
             tool_call_id: None,
             model_ref: None,
             usage: None,
+            agent_id: None,
+            run_id: None,
             created_at_ms: 1_700_000_000_000 + i64::from(index) * 1000,
         }
     }

@@ -25,6 +25,7 @@ import {
   openCompletion,
   removeChip,
   selectModel,
+  sendAgentTurn,
   sendMessage,
   setCompletionActive,
   useAi
@@ -62,6 +63,9 @@ export function ChatPanel(): React.JSX.Element {
   // 只订阅「活动文件 + 选区」这一小块编辑器状态：打字不会让对话面板跟着重渲染。
   const reference = useEditorReference()
   const [draft, setDraft] = useState('')
+  // M9：对话 / Agent 两种发送路径共用同一条时间线。Chat 不跑工具，Agent 走
+  // `agent.start`（用户消息由内核落库，外壳只负责先画出来）。
+  const [mode, setMode] = useState<'chat' | 'agent'>('chat')
   const bubblesRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   // 补全「接住」了这次的 `@`：紧随其后的 Enter 是「选中候选」而不是「发送」。
@@ -96,7 +100,7 @@ export function ChatPanel(): React.JSX.Element {
     setDraft('')
     acceptedAtRef.current = -1
     closeCompletion()
-    void sendMessage(text)
+    void (mode === 'agent' ? sendAgentTurn(text) : sendMessage(text))
   }
 
   /**
@@ -189,6 +193,16 @@ export function ChatPanel(): React.JSX.Element {
             </option>
           ))}
         </select>
+        <select
+          className="ai-input ai-input--narrow"
+          data-testid="chat-mode"
+          value={mode}
+          title="Chat 只对话；Agent 会调用工具并落库"
+          onChange={(event) => setMode(event.target.value === 'agent' ? 'agent' : 'chat')}
+        >
+          <option value="chat">对话</option>
+          <option value="agent">Agent</option>
+        </select>
         <button className="ai-button" type="button" data-testid="chat-clear" onClick={clearChat}>
           清空
         </button>
@@ -199,6 +213,60 @@ export function ChatPanel(): React.JSX.Element {
           <div className="ai-note">还没有消息。选好模型后输入内容发送。</div>
         ) : (
           state.bubbles.map((bubble, index) => {
+            if (bubble.kind === 'tool') {
+              const tool = bubble.tool
+              const detail =
+                tool === undefined
+                  ? ''
+                  : typeof tool.args === 'string'
+                    ? tool.args
+                    : JSON.stringify(tool.args)
+              return (
+                <div
+                  className="ai-bubble ai-bubble--tool"
+                  key={`tool-${tool?.callId ?? index}`}
+                  data-testid="chat-tool"
+                >
+                  <div className="ai-bubble__role">
+                    {tool?.tool ?? '工具'} ·{' '}
+                    {tool?.status === 'ok' ? '成功' : tool?.status === 'error' ? '失败' : '执行中'}
+                    {tool?.durationMs !== null && tool?.durationMs !== undefined
+                      ? ` · ${tool.durationMs}ms`
+                      : ''}
+                    {tool?.code !== null && tool?.code !== undefined ? ` · ${tool.code}` : ''}
+                  </div>
+                  <div className="ai-bubble__text">{detail.slice(0, 240)}</div>
+                  {tool?.summary ? (
+                    <div className="ai-bubble__meta">{tool.summary.slice(0, 240)}</div>
+                  ) : null}
+                </div>
+              )
+            }
+
+            if (bubble.kind === 'run') {
+              return (
+                <div className="ai-bubble ai-bubble--run" key={`run-${bubble.runId ?? index}`} data-testid="chat-run">
+                  <div className="ai-bubble__role">
+                    Agent {bubble.agentId ?? 'lead'} ·{' '}
+                    {bubble.phase === 'thinking'
+                      ? '思考中'
+                      : bubble.phase === 'tool'
+                        ? '执行工具'
+                        : bubble.phase === 'final'
+                          ? '收尾中'
+                          : bubble.status === 'done'
+                            ? '已完成'
+                            : bubble.status === 'error'
+                              ? '失败'
+                              : '运行中'}
+                    {' · '}
+                    已走 {bubble.steps ?? 0} 步
+                  </div>
+                  <div className="ai-bubble__text">{bubble.text}</div>
+                </div>
+              )
+            }
+
             // 分叉入口只在「这条气泡确实落在库里、且当前正看着它所属的会话」时出现：
             // 没有 message_id 就没有截断点，会话 id 对不上就会分叉到别的会话上去。
             const canFork =
@@ -211,7 +279,13 @@ export function ChatPanel(): React.JSX.Element {
                 className={`ai-bubble ai-bubble--${bubble.role}${bubble.status === 'error' ? ' ai-bubble--error' : ''}`}
                 data-testid="chat-bubble"
               >
-                <div className="ai-bubble__role">{bubble.role === 'user' ? '我' : '模型'}</div>
+                <div className="ai-bubble__role">
+                  {bubble.role === 'user'
+                    ? '我'
+                    : bubble.agentId
+                      ? `Agent ${bubble.agentId}`
+                      : '模型'}
+                </div>
                 <div className="ai-bubble__text">{bubble.text}</div>
                 {bubble.status === 'streaming' ? (
                   <div className="ai-bubble__meta">生成中…</div>

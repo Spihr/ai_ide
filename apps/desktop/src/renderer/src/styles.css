@@ -2509,3 +2509,14 @@ button {
   gap: 8px;
   align-items: center;
 }
+
+/* M9 时间线：工具卡片与运行头跟气泡同列，但用左侧色条区分语义。 */
+.ai-bubble--tool {
+  border-left: 3px solid var(--accent, #4c8dff);
+  background: color-mix(in srgb, var(--panel) 88%, var(--accent, #4c8dff) 12%);
+}
+
+.ai-bubble--run {
+  border-left: 3px solid var(--muted, #8b94a3);
+  background: var(--panel-2);
+}

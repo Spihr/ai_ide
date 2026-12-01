@@ -94,6 +94,8 @@ function message(
     tool_call_id: null,
     model_ref: null,
     usage: null,
+    agent_id: null,
+    run_id: null,
     created_at_ms: 1
   }
 }
@@ -774,6 +776,31 @@ describe('消息级分叉', () => {
     ])
 
     expect(bubbles.map((bubble) => bubble.messageId)).toEqual(['m-2', 'm-5'])
+  })
+
+  it('assistant.tool_calls 还原成工具卡，role=tool 回填结果', () => {
+    const assistant = message('m-1', 's-1', 'assistant', '')
+    assistant.tool_calls = [
+      { id: 'call-1', name: 'read', arguments: '{"path":"README.md"}' }
+    ]
+    assistant.agent_id = 'lead'
+    assistant.run_id = 'run-1'
+    const result = message('m-2', 's-1', 'tool', '读到 12 行')
+    result.tool_call_id = 'call-1'
+
+    const bubbles = bubblesOf([assistant, result])
+    expect(bubbles).toHaveLength(1)
+    expect(bubbles[0]).toMatchObject({
+      kind: 'tool',
+      agentId: 'lead',
+      runId: 'run-1',
+      tool: {
+        callId: 'call-1',
+        tool: 'read',
+        status: 'ok',
+        summary: '读到 12 行'
+      }
+    })
   })
 })
 

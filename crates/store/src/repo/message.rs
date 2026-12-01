@@ -13,7 +13,7 @@ use crate::{Result, Store, StoreError};
 /// 注意：`rowid` 不在其中——它不是表的显式列，只有直接查基表时才能出现在 `ORDER BY` 里；
 /// 需要跨派生表保序时（见 [`Store::list_recent_messages`]）在 SQL 里另行投影。
 const MESSAGE_COLUMNS: &str = "id, session_id, parent_id, role, content_json, tool_calls_json, \
-     tool_call_id, model_ref_json, usage_json, created_at";
+     tool_call_id, model_ref_json, usage_json, agent_id, run_id, is_subagent, created_at";
 
 /// 单次查询允许的最大条数，防止 UI 误传 `i64::MAX` 把整表拉进内存。
 const MAX_LIMIT: i64 = 10_000;
@@ -30,6 +30,9 @@ struct MessageRow {
     tool_call_id: Option<String>,
     model_ref_json: Option<String>,
     usage_json: Option<String>,
+    agent_id: Option<String>,
+    run_id: Option<String>,
+    is_subagent: i64,
     created_at: i64,
 }
 
@@ -49,6 +52,9 @@ impl MessageRow {
             tool_call_id: self.tool_call_id,
             model_ref: decode_model_ref(self.model_ref_json)?,
             usage: decode_usage(self.usage_json)?,
+            agent_id: self.agent_id,
+            run_id: self.run_id,
+            is_subagent: self.is_subagent != 0,
             created_at: self.created_at,
         })
     }
@@ -86,8 +92,8 @@ pub(crate) async fn insert_message_in_tx(
 
     sqlx::query(
         "INSERT INTO message (id, session_id, parent_id, role, content_json, tool_calls_json, \
-         tool_call_id, model_ref_json, usage_json, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         tool_call_id, model_ref_json, usage_json, agent_id, run_id, is_subagent, created_at) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
     )
     .bind(id)
     .bind(&message.session_id)
@@ -98,6 +104,9 @@ pub(crate) async fn insert_message_in_tx(
     .bind(message.tool_call_id.as_deref())
     .bind(model_ref_json.as_deref())
     .bind(usage_json.as_deref())
+    .bind(message.agent_id.as_deref())
+    .bind(message.run_id.as_deref())
+    .bind(if message.is_subagent { 1 } else { 0 })
     .bind(message.created_at)
     .execute(&mut **tx)
     .await?;
@@ -129,8 +138,8 @@ impl Store {
 
         sqlx::query(
             "INSERT INTO message (id, session_id, parent_id, role, content_json, tool_calls_json, \
-             tool_call_id, model_ref_json, usage_json, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+             tool_call_id, model_ref_json, usage_json, agent_id, run_id, is_subagent, created_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .bind(&id)
         .bind(&new.session_id)
@@ -141,6 +150,9 @@ impl Store {
         .bind(new.tool_call_id.as_deref())
         .bind(model_ref_json.as_deref())
         .bind(usage_json.as_deref())
+        .bind(new.agent_id.as_deref())
+        .bind(new.run_id.as_deref())
+        .bind(if new.is_subagent { 1 } else { 0 })
         .bind(created_at)
         .execute(&mut *tx)
         .await?;
@@ -164,6 +176,9 @@ impl Store {
             tool_call_id: new.tool_call_id,
             model_ref: new.model_ref,
             usage: new.usage,
+            agent_id: new.agent_id,
+            run_id: new.run_id,
+            is_subagent: new.is_subagent,
             created_at,
         })
     }

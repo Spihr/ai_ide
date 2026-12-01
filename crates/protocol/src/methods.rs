@@ -86,6 +86,8 @@ pub mod agent {
     pub const START: &str = "agent.start";
     pub const STOP: &str = "agent.stop";
     pub const DECIDE: &str = "agent.decide";
+    /// 列运行树（M9 P0）：按会话 / 工作区过滤，含在途与中断态。
+    pub const LIST: &str = "agent.list";
 }
 
 /// 会话与消息（M5：落盘在 `crates/store`，`crates/core` 只做协议翻译）。
@@ -360,6 +362,14 @@ pub mod event {
     pub const AGENT_APPROVAL_REQUIRED: &str = "agent.approval_required";
     /// Agent 一次运行结束（M4），成功 / 失败 / 被取消都走它。
     pub const AGENT_FINISHED: &str = "agent.finished";
+    /// Agent 运行已受理（M9 P0）。
+    pub const AGENT_STARTED: &str = "agent.started";
+    /// Agent 每一轮的粗粒度进度（M9 P0）。
+    pub const AGENT_STEP: &str = "agent.step";
+    /// 某次工具调用开始（M9 P0）。
+    pub const AGENT_TOOL_CALL: &str = "agent.tool_call";
+    /// 某次工具调用结束（M9 P0）。
+    pub const AGENT_TOOL_RESULT: &str = "agent.tool_result";
 
     /// 终端有输出可读（M6），`data` 为 base64 原始字节。
     pub const TERMINAL_DATA: &str = "terminal.data";
@@ -421,6 +431,8 @@ pub const IMPLEMENTED: &[&str] = &[
     agent::START,
     agent::STOP,
     agent::DECIDE,
+    // M9 P0：运行树查询（只读，不含路径写入）。
+    agent::LIST,
     // M5 切片二 / 三：会话与消息、导出与分叉。
     session::CREATE,
     session::LIST,
@@ -538,7 +550,7 @@ mod tests {
         // MCP 配置读写三条（config_get / config_upsert / config_remove）后 94 → 97。
         // 这个数与 `core.hello` 回报的能力数、以及 `crates/core/tests/lsp_flow.rs`
         // 的断言必须一致。
-        assert_eq!(IMPLEMENTED.len(), 97);
+        assert_eq!(IMPLEMENTED.len(), 98);
         assert!(IMPLEMENTED.contains(&"core.ping"));
         assert!(IMPLEMENTED.contains(&"$/cancelRequest"));
         assert!(IMPLEMENTED.contains(&"workspace.read_file"));
@@ -702,12 +714,12 @@ mod tests {
         // 缺口第四批补两个单 hunk 暂存（stage_hunk / unstage_hunk）后 91；
         // 缺口第五批补两个冲突解决（conflict_read / conflict_resolve）后 93；
         // 缺口第六批补 `session.search_messages` 后 94；M7 切片三补 MCP 配置
-        // 读写的三条后 97，待接线仍为 0。
-        assert_eq!(IMPLEMENTED.len(), 97, "M7 切片三后应为 97 个已接线方法");
+        // 读写的三条后 97，M9 P0 加 `agent.list` 后 98，待接线仍为 0。
+        assert_eq!(IMPLEMENTED.len(), 98, "M9 P0 后应为 98 个已接线方法");
         assert_eq!(DECLARED_NOT_IMPLEMENTED.len(), 0);
         assert_eq!(
-            total, 97,
-            "应恰好覆盖协议里定义的全部 97 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个与 MCP 配置读写三个）"
+            total, 98,
+            "应恰好覆盖协议里定义的全部 98 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个与 agent.list）"
         );
     }
 

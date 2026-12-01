@@ -24,7 +24,6 @@ import type {
 
 import { loadBubbles, getAiState, type ChatBubble } from './ai-store'
 import {
-  bubbleRoleOf,
   DEFAULT_MESSAGE_PAGE,
   DEFAULT_SEARCH_PAGE,
   DEFAULT_SESSION_TITLE,
@@ -163,20 +162,88 @@ function safeFileName(title: string): string {
 export function bubblesOf(messages: MessageView[]): ChatBubble[] {
   const bubbles: ChatBubble[] = []
   for (const message of messages) {
-    const role = bubbleRoleOf(message)
-    if (!role) continue
-    const text = message.content.trim()
-    if (text.length === 0) continue
-    // 带上 message_id：消息级分叉要以某条历史消息为截断点，气泡上没有 id 就无从下手。
-    bubbles.push({
-      role,
-      text: message.content,
-      status: 'done',
-      note: null,
-      messageId: message.message_id
-    })
+    if (message.role === 'system') continue
+
+    // 工具结果是「某张卡的结果」，不单独成气泡：按 tool_call_id 回填。
+    if (message.role === 'tool') {
+      const callId = message.tool_call_id ?? ''
+      if (callId.length === 0) continue
+      for (let index = bubbles.length - 1; index >= 0; index -= 1) {
+        const bubble = bubbles[index]
+        if (bubble?.kind !== 'tool' || bubble.tool?.callId !== callId) continue
+        const tool = bubble.tool
+        if (tool === undefined) continue
+        bubbles[index] = {
+          ...bubble,
+          status: 'done',
+          tool: {
+            ...tool,
+            status: 'ok',
+            summary: message.content
+          }
+        }
+        break
+      }
+      continue
+    }
+
+    if (message.role === 'user') {
+      if (message.content.trim().length === 0) continue
+      bubbles.push({
+        role: 'user',
+        text: message.content,
+        status: 'done',
+        note: null,
+        messageId: message.message_id
+      })
+      continue
+    }
+
+    // assistant：正文进气泡；tool_calls 各生成一张工具卡。
+    if (message.content.trim().length > 0) {
+      bubbles.push({
+        role: 'assistant',
+        text: message.content,
+        status: 'done',
+        note: null,
+        messageId: message.message_id,
+        agentId: message.agent_id ?? null,
+        runId: message.run_id ?? null
+      })
+    }
+    for (const call of message.tool_calls) {
+      bubbles.push({
+        role: 'assistant',
+        kind: 'tool',
+        text: '',
+        status: 'streaming',
+        note: null,
+        messageId: message.message_id,
+        agentId: message.agent_id ?? null,
+        runId: message.run_id ?? null,
+        tool: {
+          callId: call.id,
+          tool: call.name,
+          args: parseToolArgs(call.arguments),
+          risk: 'medium',
+          status: 'running',
+          summary: null,
+          durationMs: null,
+          code: null
+        }
+      })
+    }
   }
   return bubbles
+}
+
+/** 工具参数是模型给的 JSON 字符串；坏的参数原样留着，卡片至少能显示它。 */
+function parseToolArgs(raw: string): unknown {
+  try {
+    return JSON.parse(raw) as unknown
+  } catch {
+    return raw
+  }
 }
 
 /** 清空「当前会话」的一切：选中态、消息、对话面板里的气泡。 */

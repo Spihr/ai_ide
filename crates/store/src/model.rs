@@ -2,7 +2,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ai_ide_protocol::{ChatAttachment, ChatMessage, ChatRole, ChatToolCall, ModelRef};
+use ai_ide_protocol::{
+    AgentArtifact, AgentRunStatus, AgentTask, ChatAttachment, ChatMessage, ChatRole, ChatToolCall,
+    ModelRef,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{Result, StoreError};
@@ -164,6 +167,12 @@ pub struct Message {
     pub model_ref: Option<ModelRef>,
     /// 上游用量（`llm.usage` 事件体），原样 JSON 保存。
     pub usage: Option<serde_json::Value>,
+    /// 产生该消息的 Agent 实例；普通对话为空。
+    pub agent_id: Option<String>,
+    /// 归属运行；普通对话与分叉后为空。
+    pub run_id: Option<String>,
+    /// 是否为子 Agent 的中间消息（历史装配只取 false）。
+    pub is_subagent: bool,
     /// Unix 毫秒。
     pub created_at: i64,
 }
@@ -193,6 +202,12 @@ pub struct NewMessage {
     pub tool_call_id: Option<String>,
     pub model_ref: Option<ModelRef>,
     pub usage: Option<serde_json::Value>,
+    /// 产生该消息的 Agent 实例；普通对话留空。
+    pub agent_id: Option<String>,
+    /// 归属运行；普通对话留空。
+    pub run_id: Option<String>,
+    /// 是否为子 Agent 的中间消息。
+    pub is_subagent: bool,
     /// 显式指定创建时间（测试造数据用）；`None` 表示取 [`now_millis`]。
     pub created_at: Option<i64>,
 }
@@ -209,6 +224,9 @@ impl NewMessage {
             tool_call_id: None,
             model_ref: None,
             usage: None,
+            agent_id: None,
+            run_id: None,
+            is_subagent: false,
             created_at: None,
         }
     }
@@ -278,10 +296,124 @@ impl NewMessage {
         self
     }
 
+    /// 标记消息的 Agent 归属。
+    pub fn with_agent(
+        mut self,
+        agent_id: impl Into<String>,
+        run_id: impl Into<String>,
+        is_subagent: bool,
+    ) -> Self {
+        self.agent_id = Some(agent_id.into());
+        self.run_id = Some(run_id.into());
+        self.is_subagent = is_subagent;
+        self
+    }
+
     /// 指定创建时间（Unix 毫秒）。
     pub fn with_created_at(mut self, created_at: i64) -> Self {
         self.created_at = Some(created_at);
         self
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Agent 运行
+// ---------------------------------------------------------------------------
+
+/// 一次 Agent 运行（`agent_run` 表）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentRun {
+    pub id: String,
+    pub parent_run_id: Option<String>,
+    pub session_id: String,
+    pub workspace_path: Option<String>,
+    pub agent_id: String,
+    pub profile_id: String,
+    pub status: AgentRunStatus,
+    pub goal: String,
+    pub summary: Option<String>,
+    pub steps: u32,
+    pub usage: Option<serde_json::Value>,
+    pub artifacts: Vec<AgentArtifact>,
+    pub plan: Vec<AgentTask>,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+/// 新建运行的入参。
+#[derive(Debug, Clone)]
+pub struct NewAgentRun {
+    /// 显式 id（内核的 run_id 必须与这里一致，否则 `agent.stop` 指不到库里的行）。
+    pub id: Option<String>,
+    pub parent_run_id: Option<String>,
+    pub session_id: String,
+    pub workspace_path: Option<String>,
+    pub agent_id: String,
+    pub profile_id: String,
+    pub goal: String,
+    pub created_at: Option<i64>,
+}
+
+impl NewAgentRun {
+    pub fn new(
+        session_id: impl Into<String>,
+        agent_id: impl Into<String>,
+        profile_id: impl Into<String>,
+        goal: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: None,
+            parent_run_id: None,
+            session_id: session_id.into(),
+            workspace_path: None,
+            agent_id: agent_id.into(),
+            profile_id: profile_id.into(),
+            goal: goal.into(),
+            created_at: None,
+        }
+    }
+
+    /// 指定 id；内核把 `agent.start` 生成的 run_id 传进来。
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
+    pub fn with_parent(mut self, parent_run_id: impl Into<String>) -> Self {
+        self.parent_run_id = Some(parent_run_id.into());
+        self
+    }
+
+    pub fn with_workspace_path(mut self, workspace_path: impl Into<String>) -> Self {
+        self.workspace_path = Some(workspace_path.into());
+        self
+    }
+
+    pub fn with_created_at(mut self, created_at: i64) -> Self {
+        self.created_at = Some(created_at);
+        self
+    }
+}
+
+/// 运行状态 → 库里的字符串。
+pub fn status_to_str(status: AgentRunStatus) -> &'static str {
+    match status {
+        AgentRunStatus::Completed => "completed",
+        AgentRunStatus::Failed => "failed",
+        AgentRunStatus::Cancelled => "cancelled",
+        AgentRunStatus::Running => "running",
+        AgentRunStatus::Interrupted => "interrupted",
+    }
+}
+
+/// 库里的字符串 → 运行状态；未知值按 `Failed` 处理（宁可显示失败也不假装在跑）。
+pub fn status_from_str(value: &str) -> AgentRunStatus {
+    match value {
+        "completed" => AgentRunStatus::Completed,
+        "cancelled" => AgentRunStatus::Cancelled,
+        "running" => AgentRunStatus::Running,
+        "interrupted" => AgentRunStatus::Interrupted,
+        _ => AgentRunStatus::Failed,
     }
 }
 

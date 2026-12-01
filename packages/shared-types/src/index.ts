@@ -165,7 +165,7 @@ export type { LspDiagnosticSeverity } from "./generated/LspDiagnosticSeverity";
 export type { LspDiagnostic } from "./generated/LspDiagnostic";
 export type { LspDiagnosticsEvent } from "./generated/LspDiagnosticsEvent";
 
-// ---- agent.* 方法（M4）----
+// ---- agent.* 方法（M4 / M9 P0）----
 export type { AgentMode } from "./generated/AgentMode";
 export type { AgentRunStatus } from "./generated/AgentRunStatus";
 export type { ApprovalDecision } from "./generated/ApprovalDecision";
@@ -179,6 +179,17 @@ export type { AgentDecideParams } from "./generated/AgentDecideParams";
 export type { AgentDecideResult } from "./generated/AgentDecideResult";
 export type { AgentApprovalRequiredEvent } from "./generated/AgentApprovalRequiredEvent";
 export type { AgentFinishedEvent } from "./generated/AgentFinishedEvent";
+export type { AgentArtifact } from "./generated/AgentArtifact";
+export type { AgentRunView } from "./generated/AgentRunView";
+export type { AgentListParams } from "./generated/AgentListParams";
+export type { AgentListResult } from "./generated/AgentListResult";
+export type { AgentStartedEvent } from "./generated/AgentStartedEvent";
+export type { AgentStepPhase } from "./generated/AgentStepPhase";
+export type { AgentStepEvent } from "./generated/AgentStepEvent";
+export type { AgentToolCallEvent } from "./generated/AgentToolCallEvent";
+export type { AgentToolResultEvent } from "./generated/AgentToolResultEvent";
+export type { AgentTaskStatus } from "./generated/AgentTaskStatus";
+export type { AgentTask } from "./generated/AgentTask";
 
 // ---- session.* 方法（M5）----
 export type { SessionView } from "./generated/SessionView";
@@ -441,7 +452,7 @@ export interface PluginViewRefreshEvent {
 export const JSONRPC_VERSION = "2.0" as const;
 
 /** 当前协议版本字符串。对应 Rust `ai_ide_protocol::PROTOCOL_VERSION`。 */
-export const PROTOCOL_VERSION = "1.0" as const;
+export const PROTOCOL_VERSION = "1.1" as const;
 
 /**
  * 方法名常量。对应 Rust `ai_ide_protocol::methods`。
@@ -511,6 +522,7 @@ export const Methods = {
     start: "agent.start",
     stop: "agent.stop",
     decide: "agent.decide",
+    list: "agent.list",
   },
   session: {
     create: "session.create",
@@ -616,6 +628,10 @@ export const Methods = {
     llmError: "llm.error",
     agentApprovalRequired: "agent.approval_required",
     agentFinished: "agent.finished",
+    agentStarted: "agent.started",
+    agentStep: "agent.step",
+    agentToolCall: "agent.tool_call",
+    agentToolResult: "agent.tool_result",
     terminalData: "terminal.data",
     terminalExit: "terminal.exit",
     // 诊断是**推送**而非拉取：打开文件后语言服务器随时可能重算，外壳不能靠轮询
@@ -658,7 +674,7 @@ export const Methods = {
  * `git.stash_apply` / `git.stash_drop`），此时 89 项；再经缺口第四 / 第五批
  * （单 hunk 暂存两项、冲突按侧解决两项、`plugin.load` 批量一项）与缺口第六批
  * （`session.search_messages`）补至 94 项，再由 M7 切片三的 `mcp.config_*` 三条补至
- * **97 项**，
+ * **97 项**，M9 P0 的 `agent.list` 补至 **98 项**，
  * 与 Rust `methods::IMPLEMENTED` 逐项对齐。
  */
 export const IMPLEMENTED_METHODS = [
@@ -694,6 +710,7 @@ export const IMPLEMENTED_METHODS = [
   Methods.agent.start,
   Methods.agent.stop,
   Methods.agent.decide,
+  Methods.agent.list,
   Methods.session.create,
   Methods.session.list,
   Methods.session.get,

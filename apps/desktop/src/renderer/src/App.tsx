@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 
 import type { CoreStatus } from '../../shared/ipc'
 import { disposeAi, initAi } from './ai-store'
+import { initAgents } from './agent-store'
 import { ActivityBar } from './components/ActivityBar'
 import { ApprovalOverlay } from './components/ApprovalOverlay'
 import { AiPanel } from './components/AiPanel'
@@ -75,6 +76,8 @@ export function App() {
     // M5：会话桥的回调与列表初值也在这里绑一次。必须早于任何一次发送——桥负责
     // 在「第一条消息」落盘前自动建会话，晚绑一帧就会让这一轮对话丢归属。
     initSessions()
+    // M9：会话恢复之后再拉运行树，避免拿到「别的会话」的运行。
+    void initAgents()
     // 检查点列表同理：有工作区就先拉一次，切到「检查点」视图时看到的就是最新的。
     initCheckpoints()
     // M6：终端输出与退出事件常驻订阅——面板收起时也要收，否则后台跑完的输出

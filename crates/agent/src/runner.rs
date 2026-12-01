@@ -35,6 +35,7 @@
 //! 卡片、要做 diff 预览，都能直接拿到全量轨迹，不必再反向解析。
 
 use crate::error::AgentError;
+use crate::event::{RunEventSink, StepPhase};
 use crate::message;
 use crate::permission::{PermissionGate, Ruling, ToolCall};
 use crate::registry::{ToolContext, ToolRegistry};
@@ -43,6 +44,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::Instant;
 
 /// 默认最大轮数（模型调用次数）。
 pub const DEFAULT_MAX_ROUNDS: u32 = 24;
@@ -198,6 +200,7 @@ pub struct AgentLoop<'a> {
     limits: RunLimits,
     progress: Option<&'a AtomicU32>,
     write_hook: Option<&'a dyn WriteHook>,
+    events: Option<&'a dyn RunEventSink>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -210,6 +213,7 @@ impl<'a> AgentLoop<'a> {
             limits: RunLimits::default(),
             progress: None,
             write_hook: None,
+            events: None,
         }
     }
 
@@ -252,6 +256,13 @@ impl<'a> AgentLoop<'a> {
         self
     }
 
+    /// 挂一个旁观事件接收方（M9 P0）：step / tool_call / tool_result。
+    #[must_use]
+    pub fn with_events(mut self, events: &'a dyn RunEventSink) -> Self {
+        self.events = Some(events);
+        self
+    }
+
     /// 当前上限。
     pub fn limits(&self) -> RunLimits {
         self.limits
@@ -263,7 +274,7 @@ impl<'a> AgentLoop<'a> {
         ctx: &ToolContext<'_>,
         messages: Vec<ChatMessage>,
     ) -> Result<RunOutcome, AgentError> {
-        self.run_with_cancel(ctx, messages, None).await
+        self.finish_with_events(self.run_with_cancel(ctx, messages, None).await)
     }
 
     /// 同上，但每轮开始前检查取消标志。
@@ -276,7 +287,19 @@ impl<'a> AgentLoop<'a> {
         messages: Vec<ChatMessage>,
         cancel: &AtomicBool,
     ) -> Result<RunOutcome, AgentError> {
-        self.run_with_cancel(ctx, messages, Some(cancel)).await
+        self.finish_with_events(self.run_with_cancel(ctx, messages, Some(cancel)).await)
+    }
+
+    /// 收尾时补一条 `Final` step：成功 / 失败 / 取消都发，UI 不必猜「是不是卡住了」。
+    fn finish_with_events(
+        &self,
+        result: Result<RunOutcome, AgentError>,
+    ) -> Result<RunOutcome, AgentError> {
+        if let Some(events) = self.events {
+            let steps = result.as_ref().map(|outcome| outcome.steps).unwrap_or(0);
+            events.step(steps, StepPhase::Final);
+        }
+        result
     }
 
     async fn run_with_cancel(
@@ -311,6 +334,10 @@ impl<'a> AgentLoop<'a> {
                 }));
             }
 
+            if let Some(events) = self.events {
+                events.step(state.steps, StepPhase::Thinking);
+            }
+
             let reply = self
                 .model
                 .complete(TurnRequest {
@@ -337,6 +364,10 @@ impl<'a> AgentLoop<'a> {
                 return Ok(state.finish(StopReason::Completed));
             }
 
+            if let Some(events) = self.events {
+                events.step(state.steps, StepPhase::Tool);
+            }
+
             let mut results: Vec<ChatMessage> = Vec::with_capacity(reply.tool_calls.len());
             let mut handled = 0usize;
             for call in &reply.tool_calls {
@@ -345,10 +376,25 @@ impl<'a> AgentLoop<'a> {
                 }
                 handled += 1;
 
+                let started = Instant::now();
+                if let Some(events) = self.events {
+                    events.tool_call(&call.id, &call.name, &call.arguments);
+                }
+
                 if self.registry.get(&call.name).is_none() {
                     // 未注册的工具不算一步：它不是「模型用错了参数」，而是「根本不该被调用」。
                     let reason = format!("工具 `{}` 未注册；本切片可用：{available}", call.name);
                     state.assistant_errors.push(reason.clone());
+                    if let Some(events) = self.events {
+                        events.tool_result(
+                            &call.id,
+                            &call.name,
+                            false,
+                            &reason,
+                            started.elapsed(),
+                            None,
+                        );
+                    }
                     results.push(message::tool_error_message(&call.id, &call.name, &reason));
                     continue;
                 }
@@ -362,6 +408,16 @@ impl<'a> AgentLoop<'a> {
                         match gate.ruling(ctx, &probe) {
                             Ruling::Allow => {}
                             Ruling::Deny(err) => {
+                                if let Some(events) = self.events {
+                                    events.tool_result(
+                                        &call.id,
+                                        &call.name,
+                                        false,
+                                        &err.to_string(),
+                                        started.elapsed(),
+                                        Some(err.code().as_i32()),
+                                    );
+                                }
                                 for pending in &reply.tool_calls[handled..] {
                                     results.push(unexecuted(pending));
                                 }
@@ -377,6 +433,16 @@ impl<'a> AgentLoop<'a> {
                                 // 让模型换个办法——反正工具根本没执行，磁盘没动过。
                                 if let Err(err) = gate.authorize(ctx, &probe).await {
                                     let reason = err.to_string();
+                                    if let Some(events) = self.events {
+                                        events.tool_result(
+                                            &call.id,
+                                            &call.name,
+                                            false,
+                                            &reason,
+                                            started.elapsed(),
+                                            Some(err.code().as_i32()),
+                                        );
+                                    }
                                     state
                                         .assistant_errors
                                         .push(format!("{}: {reason}", call.name));
@@ -404,8 +470,30 @@ impl<'a> AgentLoop<'a> {
                     counter.store(state.steps, Ordering::SeqCst);
                 }
                 match self.registry.dispatch(ctx, &call.name, &call.arguments) {
-                    Ok(outcome) => results.push(outcome.into_message(&call.id)),
+                    Ok(outcome) => {
+                        if let Some(events) = self.events {
+                            events.tool_result(
+                                &call.id,
+                                &call.name,
+                                true,
+                                &outcome.content,
+                                started.elapsed(),
+                                None,
+                            );
+                        }
+                        results.push(outcome.into_message(&call.id));
+                    }
                     Err(err) if err.is_fatal() => {
+                        if let Some(events) = self.events {
+                            events.tool_result(
+                                &call.id,
+                                &call.name,
+                                false,
+                                &err.to_string(),
+                                started.elapsed(),
+                                Some(err.code().as_i32()),
+                            );
+                        }
                         // 致命错误：先把没处理的调用补齐（保持配对完整，便于事后审计），
                         // 再把错误原样抛出。
                         for pending in &reply.tool_calls[handled..] {
@@ -416,6 +504,16 @@ impl<'a> AgentLoop<'a> {
                     }
                     Err(err) => {
                         let reason = err.to_string();
+                        if let Some(events) = self.events {
+                            events.tool_result(
+                                &call.id,
+                                &call.name,
+                                false,
+                                &reason,
+                                started.elapsed(),
+                                Some(err.code().as_i32()),
+                            );
+                        }
                         state
                             .assistant_errors
                             .push(format!("{}: {reason}", call.name));

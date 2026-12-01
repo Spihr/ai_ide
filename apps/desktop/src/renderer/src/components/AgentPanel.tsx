@@ -17,13 +17,26 @@ import { useState } from 'react'
 import type { AgentMode, AgentRunStatus } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
-import { decideApproval, runApprovals, startRun, stopRun, useAgent } from '../agent-store'
-import { ApprovalCard } from './ApprovalCard'
+import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 
 const OUTCOME_TEXT: Record<AgentRunStatus, string> = {
   completed: '已完成',
   failed: '失败',
-  cancelled: '已取消'
+  cancelled: '已取消',
+  running: '运行中',
+  interrupted: '已中断'
+}
+
+const PHASE_TEXT: Record<string, string> = {
+  thinking: '思考中',
+  tool: '执行工具',
+  final: '收尾中'
+}
+
+const TOOL_STATUS_TEXT: Record<string, string> = {
+  running: '执行中',
+  ok: '成功',
+  error: '失败'
 }
 
 export function AgentPanel(): React.JSX.Element {
@@ -121,9 +134,27 @@ export function AgentPanel(): React.JSX.Element {
                   : OUTCOME_TEXT[run.outcome ?? 'completed']}
               </span>
             </div>
+            <div className="ai-note" data-testid="agent-run-agent">
+              {run.profileId} · {run.agentId}
+              {run.status === 'running' && run.phase !== null
+                ? ` · ${PHASE_TEXT[run.phase] ?? run.phase}`
+                : ''}
+            </div>
             <div className="ai-note">
               已走 {run.steps} 步 · {run.runId}
             </div>
+            {run.tools.length > 0 ? (
+              <div className="ai-list" data-testid="agent-run-tools">
+                {run.tools.map((tool) => (
+                  <div className="ai-note" key={tool.callId} data-testid="agent-tool">
+                    {tool.tool} · {TOOL_STATUS_TEXT[tool.status] ?? tool.status}
+                    {tool.durationMs !== null ? ` · ${tool.durationMs}ms` : ''}
+                    {tool.code !== null ? ` · ${tool.code}` : ''}
+                    {tool.summary !== null ? ` · ${tool.summary.slice(0, 120)}` : ''}
+                  </div>
+                ))}
+              </div>
+            ) : null}
             {run.summary !== null ? <div className="ai-note">{run.summary}</div> : null}
             {run.status === 'running' ? (
               <div className="ai-row">
@@ -143,20 +174,10 @@ export function AgentPanel(): React.JSX.Element {
       )}
 
       {runApprovals(agent).length > 0 ? (
-        <h4 className="ai-section__subtitle" data-testid="agent-approval-count">
-          待裁决 {runApprovals(agent).length} 项
-        </h4>
+        <div className="ai-note" data-testid="agent-approval-count">
+          待裁决 {runApprovals(agent).length} 项，请在常驻审批浮层处理（任何视图下都可见）。
+        </div>
       ) : null}
-
-      {runApprovals(agent).map((approval) => (
-        <ApprovalCard
-          key={approval.approvalId}
-          approval={approval}
-          onDecide={(decision, reason) => {
-            void decideApproval(approval.approvalId, decision, reason)
-          }}
-        />
-      ))}
     </div>
   )
 }

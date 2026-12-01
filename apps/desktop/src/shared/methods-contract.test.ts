@@ -24,8 +24,8 @@ describe('协议常量', () => {
     expect(JSONRPC_VERSION).toBe('2.0')
   })
 
-  it('协议版本为 1.0', () => {
-    expect(PROTOCOL_VERSION).toBe('1.0')
+  it('协议版本为 1.1', () => {
+    expect(PROTOCOL_VERSION).toBe('1.1')
   })
 
   it('方法名与 Rust 侧 methods 模块逐字一致', () => {
@@ -62,6 +62,7 @@ describe('协议常量', () => {
       agentStart: Methods.agent.start,
       agentStop: Methods.agent.stop,
       agentDecide: Methods.agent.decide,
+      agentList: Methods.agent.list,
       sessionCreate: Methods.session.create,
       sessionList: Methods.session.list,
       sessionGet: Methods.session.get,
@@ -122,6 +123,10 @@ describe('协议常量', () => {
       llmError: Methods.event.llmError,
       agentApprovalRequired: Methods.event.agentApprovalRequired,
       agentFinished: Methods.event.agentFinished,
+      agentStarted: Methods.event.agentStarted,
+      agentStep: Methods.event.agentStep,
+      agentToolCall: Methods.event.agentToolCall,
+      agentToolResult: Methods.event.agentToolResult,
       terminalData: Methods.event.terminalData,
       terminalExit: Methods.event.terminalExit,
       lspDiagnostics: Methods.event.lspDiagnostics
@@ -158,6 +163,7 @@ describe('协议常量', () => {
       agentStart: 'agent.start',
       agentStop: 'agent.stop',
       agentDecide: 'agent.decide',
+      agentList: 'agent.list',
       sessionCreate: 'session.create',
       sessionList: 'session.list',
       sessionGet: 'session.get',
@@ -218,6 +224,10 @@ describe('协议常量', () => {
       llmError: 'llm.error',
       agentApprovalRequired: 'agent.approval_required',
       agentFinished: 'agent.finished',
+      agentStarted: 'agent.started',
+      agentStep: 'agent.step',
+      agentToolCall: 'agent.tool_call',
+      agentToolResult: 'agent.tool_result',
       terminalData: 'terminal.data',
       terminalExit: 'terminal.exit',
       lspDiagnostics: 'lsp.diagnostics'
@@ -277,6 +287,7 @@ describe('协议常量', () => {
       'agent.start',
       'agent.stop',
       'agent.decide',
+      'agent.list',
       'session.create',
       'session.list',
       'session.get',
@@ -363,7 +374,8 @@ describe('协议常量', () => {
     // 80 → 89：缺口第二批补 Git 深化（checkout / fetch / pull / push / stash 五项）；
     // 89 → 93：缺口第四、五批补单 hunk 暂存两项与冲突按侧解决两项；
     // 94 → 97：M7 切片三补 MCP 配置面三条（config_get / config_upsert / config_remove）。
-    expect(IMPLEMENTED_METHODS).toHaveLength(97)
+    // 97 → 98：M9 P0 补 agent.list（运行树只读查询）。
+    expect(IMPLEMENTED_METHODS).toHaveLength(98)
     for (const method of DECLARED_NOT_IMPLEMENTED_METHODS) {
       // 虚报能力会让外壳照单调进一片 -32601，互斥关系必须钉死。
       expect(IMPLEMENTED_METHODS as readonly string[]).not.toContain(method)

@@ -101,8 +101,8 @@ console.log('\ncore.hello 结果:', JSON.stringify(hello))
 console.log(`core.hello 耗时: ${fmt(helloTook)} ms\n`)
 check('core.hello 返回结果', hello !== null && typeof hello === 'object')
 check(
-  'core.hello 协商出协议版本 1.0',
-  JSON.stringify(hello.protocol_version) === '{"major":1,"minor":0}',
+  'core.hello 协商出协议版本 1.1',
+  JSON.stringify(hello.protocol_version) === '{"major":1,"minor":1}',
   JSON.stringify(hello.protocol_version)
 )
 

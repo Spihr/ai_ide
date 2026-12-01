@@ -301,6 +301,9 @@ impl Store {
             copied.id = new_message_id.clone();
             copied.session_id = new_id.clone();
             copied.parent_id = parent_id.map(str::to_string);
+            // 运行树不随会话复制：新会话里的 Agent 消息保留 agent_id / is_subagent
+            // 以维持展示与「子 run 不进历史」的语义，但不再指向旧会话的 run。
+            copied.run_id = None;
             crate::repo::message::insert_message_in_tx(
                 &mut tx,
                 &new_message_id,
@@ -321,6 +324,7 @@ impl Store {
                 .cloned();
             message.id = new_message_id;
             message.session_id = new_id.clone();
+            message.run_id = None;
         }
 
         Ok(ForkOutcome {
@@ -341,6 +345,13 @@ impl Store {
     /// 说明：SQLite 默认不开 `ON DELETE CASCADE`，这里显式删子表，删除语义不依赖外键配置。
     pub async fn delete_session(&self, id: &str) -> Result<bool> {
         let mut tx = self.pool.begin().await?;
+
+        // 运行树先删：agent_run.session_id 有外键；消息表没有 ON DELETE CASCADE，
+        // 仍是显式删。顺序反了会在 FK 上撞车。
+        sqlx::query("DELETE FROM agent_run WHERE session_id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
 
         sqlx::query("DELETE FROM message WHERE session_id = ?")
             .bind(id)

@@ -13,6 +13,11 @@ import { useSyncExternalStore } from 'react'
 
 import {
   Methods,
+  type AgentFinishedEvent,
+  type AgentStartedEvent,
+  type AgentStepEvent,
+  type AgentToolCallEvent,
+  type AgentToolResultEvent,
   type ChatMessage,
   type FinishReason,
   type LlmDeltaEvent,
@@ -29,7 +34,7 @@ import {
 
 import type { AiEvent, CredentialStatus } from '../../shared/ipc'
 import { aiApi } from './ai-api'
-import { handleAgentEvent } from './agent-store'
+import { handleAgentEvent, startRun } from './agent-store'
 import {
   buildChatContext,
   chipEstimateText,
@@ -75,13 +80,40 @@ export function errorCodeFromMessage(message: string): number | null {
   return Number.isFinite(code) ? code : null
 }
 
+/** 对话时间线里一次工具调用的状态（M9）。 */
+export interface ChatToolView {
+  callId: string
+  tool: string
+  args: unknown
+  risk: string
+  status: 'running' | 'ok' | 'error'
+  summary: string | null
+  durationMs: number | null
+  code: number | null
+}
+
 /** 对话气泡。`streaming` 表示这一条还在长，`error` 表示这一条以错误收尾。 */
 export interface ChatBubble {
   role: 'user' | 'assistant'
+  /**
+   * 时间线条目的种类（M9）。缺省 `message`：普通文本气泡。
+   * `tool` 是工具调用卡片，`run` 是一次 Agent 运行的头（目标 / 阶段 / 步数）。
+   */
+  kind?: 'message' | 'tool' | 'run'
   text: string
   status: 'done' | 'streaming' | 'error'
   /** 错误或附加说明（如「已取消」）。 */
   note: string | null
+  /** 产生这条消息 / 运行的 Agent 实例；普通对话为 null。 */
+  agentId?: string | null
+  /** 归属运行；普通对话为 null。 */
+  runId?: string | null
+  /** `kind = run` 时的当前阶段。 */
+  phase?: string | null
+  /** `kind = run` 时的步数。 */
+  steps?: number
+  /** `kind = tool` 时的调用详情。 */
+  tool?: ChatToolView
   /**
    * 这条气泡在库里的消息 id（M5）。
    *
@@ -703,7 +735,7 @@ function patchLastAssistant(patch: (bubble: ChatBubble) => ChatBubble): ChatBubb
   const bubbles = [...state.bubbles]
   for (let index = bubbles.length - 1; index >= 0; index -= 1) {
     const bubble = bubbles[index]
-    if (bubble && bubble.role === 'assistant') {
+    if (bubble && bubble.role === 'assistant' && (bubble.kind ?? 'message') === 'message') {
       bubbles[index] = patch(bubble)
       return bubbles
     }
@@ -733,7 +765,12 @@ export async function sendMessage(text: string): Promise<boolean> {
   const chips = state.chips
   const messages: ChatMessage[] = [
     ...state.bubbles
-      .filter((bubble) => bubble.status !== 'error' && bubble.text.trim().length > 0)
+      .filter(
+        (bubble) =>
+          bubble.status !== 'error' &&
+          (bubble.kind ?? 'message') === 'message' &&
+          bubble.text.trim().length > 0
+      )
       .map<ChatMessage>((bubble) => ({
         role: bubble.role,
         content: bubble.text,
@@ -801,6 +838,34 @@ export async function sendMessage(text: string): Promise<boolean> {
     })
     return false
   }
+}
+
+/**
+ * Agent 模式的发送入口（M9 P0）。
+ *
+ * 与 `sendMessage` 的分工：Chat 走 `llm.chat_stream`，正文由外壳落库；Agent 走
+ * `agent.start`，用户消息由内核代写，外壳只把气泡先画出来。不要去调
+ * `persistChatMessage`——那会在库里留下两条一样的用户消息。
+ */
+export async function sendAgentTurn(text: string): Promise<boolean> {
+  const content = text.trim()
+  if (content.length === 0) return false
+  if (!state.selectedModel) {
+    setState({ hint: ERROR_HINTS[2001] ?? null, error: '请先选择模型' })
+    return false
+  }
+
+  setState({
+    bubbles: [...state.bubbles, { role: 'user', text: content, status: 'done', note: null }],
+    hint: null,
+    error: null
+  })
+
+  return startRun({
+    goal: content,
+    modelRef: state.selectedModel,
+    chips: state.chips
+  })
 }
 
 export async function cancelStream(): Promise<boolean> {
@@ -906,6 +971,144 @@ function attachMessageId(role: 'user' | 'assistant', text: string, messageId: st
   }
 }
 
+/** 更新时间线里的某次运行头。 */
+function patchRunBubble(runId: string, patch: Partial<ChatBubble>): void {
+  setState({
+    bubbles: state.bubbles.map((bubble) =>
+      bubble.kind === 'run' && bubble.runId === runId ? { ...bubble, ...patch } : bubble
+    )
+  })
+}
+
+/** 更新时间线里的某张工具卡片。 */
+function patchToolBubble(callId: string, patch: Partial<ChatToolView>): void {
+  setState({
+    bubbles: state.bubbles.map((bubble) =>
+      bubble.kind === 'tool' && bubble.tool?.callId === callId
+        ? { ...bubble, tool: { ...bubble.tool, ...patch } }
+        : bubble
+    )
+  })
+}
+
+/**
+ * 把 Agent 事件折进对话时间线（M9 P0-08）。
+ *
+ * Agent 运行与普通对话共用 `bubbles`：一条运行头 + 若干工具卡 + 收尾摘要。
+ * 历史回放由 `session-store` 从库里的 assistant.tool_calls / role=tool 还原；
+ * 这里是实时路径，两个来源共用同一个渲染结构。
+ */
+export function handleAgentTimeline(event: AiEvent): void {
+  const { method, params } = event
+
+  if (method === Methods.event.agentStarted) {
+    const started = params as AgentStartedEvent
+    if (state.bubbles.some((bubble) => bubble.kind === 'run' && bubble.runId === started.run_id)) {
+      return
+    }
+    setState({
+      bubbles: [
+        ...state.bubbles,
+        {
+          role: 'assistant',
+          kind: 'run',
+          text: started.goal,
+          status: 'streaming',
+          note: null,
+          agentId: started.agent_id,
+          runId: started.run_id,
+          phase: null,
+          steps: 0
+        }
+      ]
+    })
+    return
+  }
+
+  if (method === Methods.event.agentStep) {
+    const step = params as AgentStepEvent
+    const run = state.bubbles.find(
+      (bubble) => bubble.kind === 'run' && bubble.runId === step.run_id
+    )
+    if (!run) return
+    patchRunBubble(step.run_id, {
+      phase: step.phase,
+      steps: Math.max(run.steps ?? 0, step.step)
+    })
+    return
+  }
+
+  if (method === Methods.event.agentToolCall) {
+    const call = params as AgentToolCallEvent
+    setState({
+      bubbles: [
+        ...state.bubbles,
+        {
+          role: 'assistant',
+          kind: 'tool',
+          text: '',
+          status: 'streaming',
+          note: null,
+          agentId: null,
+          runId: call.run_id,
+          tool: {
+            callId: call.call_id,
+            tool: call.tool,
+            args: call.args,
+            risk: call.risk,
+            status: 'running',
+            summary: null,
+            durationMs: null,
+            code: null
+          }
+        }
+      ]
+    })
+    return
+  }
+
+  if (method === Methods.event.agentToolResult) {
+    const result = params as AgentToolResultEvent
+    patchToolBubble(result.call_id, {
+      status: result.ok ? 'ok' : 'error',
+      summary: result.summary,
+      durationMs: result.duration_ms,
+      code: result.code
+    })
+    return
+  }
+
+  if (method === Methods.event.agentFinished) {
+    const done = params as AgentFinishedEvent
+    const run = state.bubbles.find(
+      (bubble) => bubble.kind === 'run' && bubble.runId === done.run_id
+    )
+    if (!run) return
+    patchRunBubble(done.run_id, {
+      status: done.status === 'completed' ? 'done' : 'error',
+      phase: null,
+      steps: done.steps
+    })
+    const summary = done.summary?.trim() ?? ''
+    if (summary.length > 0) {
+      setState({
+        bubbles: [
+          ...state.bubbles,
+          {
+            role: 'assistant',
+            kind: 'message',
+            text: summary,
+            status: 'done',
+            note: null,
+            agentId: run.agentId ?? null,
+            runId: done.run_id
+          }
+        ]
+      })
+    }
+  }
+}
+
 /** 处理一条主进程转发的 M2 事件。导出以便单测直接驱动。 */
 export function handleAiEvent(event: AiEvent): void {
   const { method, params } = event
@@ -919,6 +1122,7 @@ export function handleAiEvent(event: AiEvent): void {
   // 理由是**订阅只有一条**——`initAi()` 在进程启动时订阅一次并常驻，Agent 面板
   // 与对话面板各自订阅会得到两倍的 `window.aiide` 监听器，事件也就发两份。
   if (method.startsWith('agent.')) {
+    handleAgentTimeline(event)
     handleAgentEvent(event)
     return
   }

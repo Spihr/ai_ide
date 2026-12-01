@@ -51,6 +51,7 @@
 //! 主进程侧的行解析就会崩，而且这种 bug 极难定位。
 
 pub mod agent_api;
+pub mod agent_events;
 pub mod audit_api;
 pub mod checkpoint;
 pub mod checkpoint_api;
@@ -179,6 +180,13 @@ pub async fn run() -> Result<()> {
     let session_db = session_store_path();
     match ai_ide_store::Store::connect(&session_db).await {
         Ok(store) => {
+            // M9 P0：上次进程退出时还在跑的 Agent 运行，重启后统一标成中断；
+            // 它们不再有任何 task 在推进，继续显示 running 会误导用户。
+            match store.mark_running_interrupted().await {
+                Ok(0) => {}
+                Ok(count) => info!(count, "已把中断的 Agent 运行标为 interrupted"),
+                Err(err) => warn!(error = %err, "扫描中断 Agent 运行失败"),
+            }
             info!(path = %session_db.display(), "会话库已就绪");
             state.install_store(store);
         }

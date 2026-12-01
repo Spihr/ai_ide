@@ -54,6 +54,7 @@
 
 pub mod diff;
 pub mod error;
+pub mod event;
 pub mod message;
 pub mod permission;
 pub mod registry;
@@ -64,6 +65,7 @@ pub mod tools;
 pub(crate) mod testing;
 
 pub use error::AgentError;
+pub use event::{RunEventSink, StepPhase};
 pub use permission::{
     ApprovalReply, ApprovalRequest, Decider, Grant, PermissionGate, Ruling, ToolCall,
     DEFAULT_APPROVAL_TIMEOUT,

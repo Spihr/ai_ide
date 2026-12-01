@@ -7,4 +7,12 @@ export type AgentStartResult = {
 /**
  * 本次运行的句柄；`agent.stop` / `agent.decide` 与 `agent.*` 事件族都用它。
  */
-run_id: string, };
+run_id: string, 
+/**
+ * 本次运行归属的会话；`session_id` 为空且内核建了会话时回填。
+ */
+session_id: string | null, 
+/**
+ * 内核代写的用户消息 id；Store 不可用时为 `None`。
+ */
+user_message_id: string | null, };

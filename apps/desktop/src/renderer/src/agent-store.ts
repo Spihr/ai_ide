@@ -25,6 +25,12 @@ import {
   type AgentFinishedEvent,
   type AgentMode,
   type AgentRunStatus,
+  type AgentRunView,
+  type AgentStartedEvent,
+  type AgentStepEvent,
+  type AgentStepPhase,
+  type AgentToolCallEvent,
+  type AgentToolResultEvent,
   type ApprovalDecision,
   type ApprovalRisk,
   type ModelRef
@@ -33,6 +39,7 @@ import {
 import type { AiEvent } from '../../shared/ipc'
 import { agentApi } from './agent-api'
 import { buildContextRefs, type ContextChip } from './context-completion'
+import { getActiveSessionId, setActiveSessionId } from './session-bridge'
 
 /** 协议错误码 → 人话提示（覆盖内核 1xxx / 2xxx / 3xxx 中与运行相关的分区）。 */
 const AGENT_ERROR_HINTS: Record<number, string> = {
@@ -92,15 +99,34 @@ export interface AgentApproval {
  */
 export const PLUGIN_HOST_RUN_ID = 'plugin-host'
 
+/** 一次工具调用在运行视图里的状态。 */
+export interface AgentToolView {
+  callId: string
+  tool: string
+  args: unknown
+  risk: ApprovalRisk
+  status: 'running' | 'ok' | 'error'
+  summary: string | null
+  durationMs: number | null
+  code: number | null
+}
+
 /** 一次 Agent 运行的视图。 */
 export interface AgentRun {
   runId: string
+  /** 实例身份：内置预设下与 profileId 相同；同预设多个实例时带 #2 后缀。 */
+  agentId: string
+  profileId: string
   goal: string
   status: 'running' | 'done'
   /** 终态；`status === 'running'` 时为 `null`。 */
   outcome: AgentRunStatus | null
+  /** 当前阶段（thinking / tool / final）；终态后为 null。 */
+  phase: AgentStepPhase | null
   /** 已完成的步数（`agent.stop` 的回执与 `agent.finished` 都会刷新它）。 */
   steps: number
+  /** 本轮已发生的工具调用（按到达顺序）。 */
+  tools: AgentToolView[]
   /** 收尾一句话（模型总结或失败原因）。 */
   summary: string | null
   /** 用户已按「停止」，等内核的 `agent.finished` 收口。 */
@@ -165,6 +191,43 @@ export function resetAgentState(): void {
   for (const listener of listeners) listener()
 }
 
+/** `agent.list` 的视图 → 渲染端运行视图。 */
+function viewToRun(view: AgentRunView): AgentRun {
+  return {
+    runId: view.run_id,
+    agentId: view.agent_id,
+    profileId: view.profile_id,
+    goal: view.goal,
+    status: view.status === 'running' ? 'running' : 'done',
+    outcome: view.status,
+    phase: null,
+    steps: view.steps,
+    tools: [],
+    summary: view.summary,
+    stopping: false
+  }
+}
+
+/**
+ * 启动时恢复运行树（M9 P0-09）。
+ *
+ * 只在本进程还没有在途运行时拉：重载页面时把「正在跑」的本地运行覆盖成空表，
+ * 会让用户正在看的步骤消失。失败静默——`agent.list` 不可用（旧内核）不该弹错。
+ */
+export async function initAgents(): Promise<void> {
+  if (state.runs.some((run) => run.status === 'running')) return
+  try {
+    const result = await agentApi.list({
+      session_id: getActiveSessionId(),
+      workspace_path: null,
+      limit: 50
+    })
+    setState({ runs: result.runs.map(viewToRun) })
+  } catch {
+    // 旧内核没有 agent.list：保持空运行表，不影响其它功能。
+  }
+}
+
 export interface StartRunInput {
   goal: string
   /** 本次运行使用的模型；没选就发不出去——内核要求 `model_ref` 必填。 */
@@ -190,27 +253,40 @@ export async function startRun(input: StartRunInput): Promise<boolean> {
   }
 
   const params = {
-    session_id: null,
+    session_id: getActiveSessionId(),
     model_ref: input.modelRef,
     goal,
     mode: input.mode ?? ('agent' as AgentMode),
     context_refs: buildContextRefs(input.chips),
     max_steps: input.maxSteps ?? null,
     // 权限覆盖一律留空：策略由内核的权限闸门决定，外壳没有「绕过闸门」的入口。
-    permissions_override: null
+    permissions_override: null,
+    // M9 P0：工作区 / 预设 / 历史窗口仍走内核缺省；会话绑定在下一刀接。
+    workspace_id: null,
+    profile_id: null,
+    history_limit: null
   }
 
   try {
     const ack = await agentApi.start(params)
+    // 内核可能在本次运行里新建了会话（session_id 原本为 null）：立刻把桥的活动
+    // 会话切过去，下一次运行才会落在同一条会话里。列表刷新由会话面板自己做。
+    if (ack.session_id && ack.session_id !== getActiveSessionId()) {
+      setActiveSessionId(ack.session_id)
+    }
     setState({
       runs: [
         ...state.runs,
         {
           runId: ack.run_id,
+          agentId: 'lead',
+          profileId: 'lead',
           goal,
           status: 'running',
           outcome: null,
+          phase: null,
           steps: 0,
+          tools: [],
           summary: null,
           stopping: false
         }
@@ -302,6 +378,82 @@ export async function decideApproval(
 export function handleAgentEvent(event: AiEvent): void {
   const { method, params } = event
 
+  if (method === Methods.event.agentStarted) {
+    const started = params as AgentStartedEvent
+    setState({
+      runs: state.runs.map((run) =>
+        run.runId === started.run_id
+          ? { ...run, agentId: started.agent_id, profileId: started.profile_id }
+          : run
+      )
+    })
+    return
+  }
+
+  if (method === Methods.event.agentStep) {
+    const step = params as AgentStepEvent
+    setState({
+      runs: state.runs.map((run) =>
+        run.runId === step.run_id
+          ? { ...run, phase: step.phase, steps: Math.max(run.steps, step.step) }
+          : run
+      )
+    })
+    return
+  }
+
+  if (method === Methods.event.agentToolCall) {
+    const call = params as AgentToolCallEvent
+    setState({
+      runs: state.runs.map((run) =>
+        run.runId === call.run_id && !run.tools.some((tool) => tool.callId === call.call_id)
+          ? {
+              ...run,
+              tools: [
+                ...run.tools,
+                {
+                  callId: call.call_id,
+                  tool: call.tool,
+                  args: call.args,
+                  risk: call.risk,
+                  status: 'running',
+                  summary: null,
+                  durationMs: null,
+                  code: null
+                }
+              ]
+            }
+          : run
+      )
+    })
+    return
+  }
+
+  if (method === Methods.event.agentToolResult) {
+    const result = params as AgentToolResultEvent
+    setState({
+      runs: state.runs.map((run) =>
+        run.runId === result.run_id
+          ? {
+              ...run,
+              tools: run.tools.map((tool) =>
+                tool.callId === result.call_id
+                  ? {
+                      ...tool,
+                      status: result.ok ? 'ok' : 'error',
+                      summary: result.summary,
+                      durationMs: result.duration_ms,
+                      code: result.code
+                    }
+                  : tool
+              )
+            }
+          : run
+      )
+    })
+    return
+  }
+
   if (method === Methods.event.agentApprovalRequired) {
     const ask = params as AgentApprovalRequiredEvent
     // 同一询问只入列一次：内核不会重发，但消息重放 / 双订阅会。重复入列会让用户
@@ -335,7 +487,11 @@ export function handleAgentEvent(event: AiEvent): void {
               ...run,
               status: 'done',
               outcome: done.status,
+              phase: null,
               steps: done.steps,
+              tools: run.tools.map((tool) =>
+                tool.status === 'running' ? { ...tool, status: 'error' as const } : tool
+              ),
               summary: done.summary,
               stopping: false
             }

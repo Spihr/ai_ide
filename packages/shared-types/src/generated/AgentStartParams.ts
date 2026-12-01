@@ -35,4 +35,16 @@ max_steps: number | null,
 /**
  * 权限覆盖；留空即内核默认策略。
  */
-permissions_override: AgentPermissionOverride | null, };
+permissions_override: AgentPermissionOverride | null, 
+/**
+ * 目标工作区 id；缺省用当前活动工作区。
+ */
+workspace_id: string | null, 
+/**
+ * Agent 预设 id（`lead` / `explore` / `plan` / `coder` / `reviewer`）；缺省 `lead`。
+ */
+profile_id: string | null, 
+/**
+ * 历史消息条数上限；缺省用预设的上下文策略。
+ */
+history_limit: number | null, };

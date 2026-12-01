@@ -11,6 +11,8 @@ import {
   Methods,
   type AgentDecideParams,
   type AgentDecideResult,
+  type AgentListParams,
+  type AgentListResult,
   type AgentStartParams,
   type AgentStartResult,
   type AgentStopParams,
@@ -32,5 +34,9 @@ export const agentApi = {
 
   /** 对一次权限询问下裁决。 */
   decide: (params: AgentDecideParams): Promise<AgentDecideResult> =>
-    request<AgentDecideResult>(Methods.agent.decide, params)
+    request<AgentDecideResult>(Methods.agent.decide, params),
+
+  /** 运行树只读查询（M9 P0）：启动恢复与团队视图刷新用。 */
+  list: (params: AgentListParams): Promise<AgentListResult> =>
+    request<AgentListResult>(Methods.agent.list, params)
 }

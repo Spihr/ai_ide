@@ -1,13 +1,16 @@
 //! 连接与迁移：`Store` 是 SQLite 连接池的封装，构造时自动跑完 `migrations/`。
 
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
 
 use crate::Result;
+
+/// 迁移的最后一个版本号：备份判定用（见 [`backup_before_migrate`]）。
+const LATEST_SCHEMA_VERSION: i64 = 5;
 
 /// 编译期内嵌的迁移集合（读取 `crates/store/migrations/`，不依赖运行时文件）。
 pub static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -48,6 +51,10 @@ impl Store {
             .max_connections(4)
             .connect_with(options)
             .await?;
+
+        // 迁移前备份：sqlx 不做 down migration，回滚只能靠这份副本。
+        // 只在「已有库、且版本落后」时备份；新库与已是最新的库都不产生垃圾文件。
+        backup_before_migrate(path, &pool).await?;
 
         Self::from_pool(pool).await
     }
@@ -102,4 +109,56 @@ impl Store {
     pub async fn close(&self) {
         self.pool.close().await;
     }
+}
+
+/// 迁移前把旧库（含 WAL/SHM 边车文件）复制一份。
+///
+/// 判定：只备份「已经跑过迁移、且最大版本 < 最新版本」的库。新库没有
+/// `_sqlx_migrations` 表（查询失败即跳过），已是最新版本也跳过，避免每次启动
+/// 都堆一个备份文件。
+async fn backup_before_migrate(path: &Path, pool: &SqlitePool) -> Result<()> {
+    if !path.is_file() {
+        return Ok(());
+    }
+
+    let current = sqlx::query_scalar::<_, Option<i64>>("SELECT MAX(version) FROM _sqlx_migrations")
+        .fetch_one(pool)
+        .await
+        .ok()
+        .flatten();
+    let Some(current) = current else {
+        return Ok(());
+    };
+    if current >= LATEST_SCHEMA_VERSION {
+        return Ok(());
+    }
+
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default();
+    let backup = append_suffix(path, &format!(".bak-{stamp}"));
+
+    std::fs::copy(path, &backup)?;
+    // WAL 模式下正库可能不是完整快照；边车文件一并复制，恢复时才是同一时刻。
+    for suffix in ["-wal", "-shm"] {
+        let sidecar = append_suffix(path, suffix);
+        if sidecar.is_file() {
+            std::fs::copy(&sidecar, append_suffix(&backup, suffix))?;
+        }
+    }
+
+    tracing::info!(
+        path = %path.display(),
+        backup = %backup.display(),
+        from_version = current,
+        "迁移前已备份会话库"
+    );
+    Ok(())
+}
+
+fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut raw = path.as_os_str().to_os_string();
+    raw.push(suffix);
+    PathBuf::from(raw)
 }

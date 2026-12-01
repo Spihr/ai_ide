@@ -9,6 +9,8 @@ coverage/
 
 # ---- Rust ----
 target/
+# M9 期间的备用构建目录：本机 target/ 被历史权限占住，构建走 target-m9/。
+/target-m9/
 **/*.rs.bk
 *.pdb
 

@@ -201,7 +201,16 @@ function approvalEvent(patch: Partial<AgentApprovalRequiredEvent> = {}): AgentAp
 
 /** 造一条 `agent.finished`。 */
 function finishedEvent(patch: Partial<AgentFinishedEvent> = {}): AgentFinishedEvent {
-  return { run_id: RUN_ID, status: 'completed', steps: 1, summary: null, ...patch }
+  return {
+    run_id: RUN_ID,
+    status: 'completed',
+    steps: 1,
+    summary: null,
+    parent_run_id: null,
+    usage: null,
+    artifacts: [],
+    ...patch
+  }
 }
 
 let harness: Harness
@@ -476,6 +485,64 @@ describe('agent-store · 权限审批', () => {
 
     // 本运行的两条清掉（它名下不会再有裁决了），别的运行的那条留着。
     expect(getAgentState().approvals.map((item) => item.approvalId)).toEqual(['ap-3'])
+  })
+
+  it('started / step / tool 事件会更新运行视图', async () => {
+    harness.setRunId('run-42')
+    await startRun({ goal: '扫仓库', modelRef: MODEL, chips: [] })
+
+    handleAgentEvent({
+      method: Methods.event.agentStarted,
+      params: {
+        run_id: 'run-42',
+        parent_run_id: null,
+        session_id: 's-1',
+        agent_id: 'explore#2',
+        profile_id: 'explore',
+        goal: '扫仓库',
+        mode: 'agent'
+      }
+    })
+    expect(runAt()).toMatchObject({ agentId: 'explore#2', profileId: 'explore' })
+
+    handleAgentEvent({
+      method: Methods.event.agentStep,
+      params: { run_id: 'run-42', seq: 2, step: 1, phase: 'tool' }
+    })
+    expect(runAt()).toMatchObject({ phase: 'tool', steps: 1 })
+
+    handleAgentEvent({
+      method: Methods.event.agentToolCall,
+      params: {
+        run_id: 'run-42',
+        seq: 3,
+        call_id: 'call-1',
+        tool: 'read',
+        args: { path: 'README.md' },
+        risk: 'low'
+      }
+    })
+    expect(runAt().tools).toHaveLength(1)
+    expect(runAt().tools[0]).toMatchObject({ tool: 'read', status: 'running' })
+
+    handleAgentEvent({
+      method: Methods.event.agentToolResult,
+      params: {
+        run_id: 'run-42',
+        seq: 4,
+        call_id: 'call-1',
+        ok: true,
+        summary: '读到 12 行',
+        duration_ms: 7,
+        truncated: false,
+        code: null
+      }
+    })
+    expect(runAt().tools[0]).toMatchObject({
+      status: 'ok',
+      summary: '读到 12 行',
+      durationMs: 7
+    })
   })
 })
 

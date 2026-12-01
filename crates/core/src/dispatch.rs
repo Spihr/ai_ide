@@ -115,6 +115,8 @@ async fn handle_request(peer: &Peer, state: &AppState, req: Request) {
         methods::agent::START => agent_api::start(peer, state, &req).await,
         methods::agent::STOP => agent_api::stop(peer, state, &req).await,
         methods::agent::DECIDE => agent_api::decide(peer, state, &req).await,
+        // M9 P0：运行树查询（只读）
+        methods::agent::LIST => agent_api::list(peer, state, &req).await,
 
         // 会话与消息（M5）：落盘在 crates/store，这里只做协议翻译
         methods::session::CREATE => session_api::create(peer, state, &req).await,

@@ -1,0 +1,382 @@
+//! M9 P0：`agent.start` 的会话绑定、消息落库与运行树查询。
+//!
+//! 这里刻意不搭假上游：Provider 指向一个必然连不上的回环端口，模型调用会立刻失败，
+//! 但「受理 → 建会话 → 写用户消息 → 登记运行 → 收尾落库」这条链路完全不需要模型。
+//! 它验证的是 P0-05 的持久化语义，而不是模型回复质量。
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use common::{unique_temp_dir, Core, TempDataDir, PLAINTEXT_KEY};
+use serde_json::{json, Value};
+
+const MODEL: &str = "agent-flow-model";
+
+fn setup_provider(core: &mut Core) -> String {
+    setup_provider_at(core, "http://127.0.0.1:1/v1", "不可达上游")
+}
+
+fn setup_provider_at(core: &mut Core, base_url: &str, name: &str) -> String {
+    let created = core.ok(
+        "provider.upsert",
+        json!({
+            "name": name,
+            "protocol": "openai_chat_completions",
+            "base_url": base_url,
+            "api_key": PLAINTEXT_KEY,
+            "timeout_ms": 3_000,
+        }),
+    );
+    let provider_id = created["provider_id"]
+        .as_str()
+        .expect("provider_id 是字符串")
+        .to_string();
+    core.ok(
+        "model.upsert",
+        json!({
+            "provider_id": provider_id,
+            "model_id": MODEL,
+            "display_name": "Agent 流程模型",
+            "caps": { "streaming": true, "tools": true, "reasoning": false, "vision": false },
+        }),
+    );
+    provider_id
+}
+
+fn start_agent(core: &mut Core, provider_id: &str, session_id: Option<&str>, goal: &str) -> Value {
+    core.ok(
+        "agent.start",
+        json!({
+            "session_id": session_id,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": goal,
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+        }),
+    )
+}
+
+fn wait_finished(core: &mut Core) -> Value {
+    let event = core.wait_notification("agent.finished");
+    event["params"].clone()
+}
+
+#[test]
+fn agent_start_binds_session_persists_messages_and_lists_runs() {
+    let data = TempDataDir::new("agent-flow");
+    let workspace = unique_temp_dir("ai-ide-agent-flow", "ws");
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider(&mut core);
+
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let first = start_agent(&mut core, &provider_id, None, "先看 README");
+    let first_run = first["run_id"].as_str().expect("run_id").to_string();
+    let session_id = first["session_id"]
+        .as_str()
+        .expect("内核应自动建会话并回填 session_id")
+        .to_string();
+    let first_user_message = first["user_message_id"]
+        .as_str()
+        .expect("内核应代写用户消息")
+        .to_string();
+
+    let finished = wait_finished(&mut core);
+    assert_eq!(finished["run_id"], json!(first_run));
+    assert_eq!(finished["status"], json!("failed"), "上游不可达应如实失败");
+
+    // 事件面：至少应看到 started 与 step（thinking / final），且 seq 从 1 起。
+    let methods = core
+        .events()
+        .iter()
+        .filter_map(|event| event["method"].as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        methods.contains(&"agent.started"),
+        "缺少 agent.started: {methods:?}"
+    );
+    assert!(
+        methods.contains(&"agent.step"),
+        "缺少 agent.step: {methods:?}"
+    );
+    let step = core
+        .events()
+        .iter()
+        .find(|event| event["method"] == json!("agent.step"))
+        .expect("agent.step");
+    assert!(step["params"]["seq"].as_u64().unwrap_or(0) >= 1);
+    assert!(step["params"]["run_id"] == json!(first_run));
+
+    let runs = core.ok(
+        "agent.list",
+        json!({ "session_id": session_id, "limit": 10 }),
+    );
+    let list = runs["runs"].as_array().expect("runs 是数组");
+    assert_eq!(list.len(), 1, "一次运行应只有一条记录");
+    assert_eq!(list[0]["run_id"], json!(first_run));
+    assert_eq!(list[0]["session_id"], json!(session_id));
+    assert_eq!(list[0]["status"], json!("failed"));
+    assert_eq!(list[0]["agent_id"], json!("lead"));
+    assert_eq!(list[0]["profile_id"], json!("lead"));
+    assert!(list[0]["finished_at_ms"].is_number());
+
+    let messages = core.ok("session.messages", json!({ "session_id": session_id }));
+    let messages = messages["messages"].as_array().expect("messages 是数组");
+    assert_eq!(messages.len(), 1, "模型没回话，库里应只有用户目标");
+    assert_eq!(messages[0]["message_id"], json!(first_user_message));
+    assert_eq!(messages[0]["role"], json!("user"));
+    assert_eq!(messages[0]["content"], json!("先看 README"));
+    assert_eq!(messages[0]["agent_id"], json!("lead"));
+    assert_eq!(messages[0]["run_id"], json!(first_run));
+
+    // 第二轮必须落在同一条会话里：这是「接着聊」的最小前提。
+    let second = start_agent(
+        &mut core,
+        &provider_id,
+        Some(&session_id),
+        "再看 package.json",
+    );
+    assert_eq!(second["session_id"], json!(session_id));
+    let second_run = second["run_id"].as_str().expect("run_id").to_string();
+    assert_ne!(second_run, first_run);
+    let _ = wait_finished(&mut core);
+
+    let runs = core.ok(
+        "agent.list",
+        json!({ "session_id": session_id, "limit": 10 }),
+    );
+    assert_eq!(runs["runs"].as_array().expect("runs").len(), 2);
+
+    let messages = core.ok("session.messages", json!({ "session_id": session_id }));
+    let messages = messages["messages"].as_array().expect("messages");
+    assert_eq!(messages.len(), 2, "两轮用户目标都应落库");
+    assert_eq!(messages[1]["content"], json!("再看 package.json"));
+    assert_eq!(messages[1]["run_id"], json!(second_run));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+// ---------------------------------------------------------------------------
+// 假 OpenAI 兼容上游：第一次回 tool_call，第二次回正文。
+// ---------------------------------------------------------------------------
+
+struct MockProvider {
+    base_url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+    stop: Arc<AtomicBool>,
+    join: Option<JoinHandle<()>>,
+}
+
+impl MockProvider {
+    fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
+        let port = listener.local_addr().expect("本地地址").port();
+        listener.set_nonblocking(true).expect("非阻塞监听");
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let counter = Arc::new(AtomicUsize::new(0));
+        let accepting_stop = Arc::clone(&stop);
+        let accepting_seen = Arc::clone(&seen);
+        let accepting_counter = Arc::clone(&counter);
+        let join = std::thread::spawn(move || {
+            while !accepting_stop.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let seen = Arc::clone(&accepting_seen);
+                        let counter = Arc::clone(&accepting_counter);
+                        std::thread::spawn(move || {
+                            let _ = serve(stream, seen, counter);
+                        });
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::Interrupted
+                                | std::io::ErrorKind::ConnectionAborted
+                        ) =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            seen,
+            stop,
+            join: Some(join),
+        }
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.seen.lock().expect("请求记录锁").clone()
+    }
+}
+
+impl Drop for MockProvider {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(join) = self.join.take() {
+            let _ = join.join();
+        }
+    }
+}
+
+fn serve(
+    mut stream: TcpStream,
+    seen: Arc<Mutex<Vec<String>>>,
+    counter: Arc<AtomicUsize>,
+) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut raw = Vec::new();
+    let mut buf = [0u8; 4096];
+    let header_end = loop {
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            return Ok(());
+        }
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(pos) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
+            break pos;
+        }
+    };
+    let head = String::from_utf8_lossy(&raw[..header_end]).to_string();
+    let content_length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<usize>().ok())
+                .flatten()
+        })
+        .unwrap_or(0);
+    while raw.len() < header_end + 4 + content_length {
+        let n = stream.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        raw.extend_from_slice(&buf[..n]);
+    }
+    let body_start = header_end + 4;
+    let body_end = (body_start + content_length).min(raw.len());
+    let body = String::from_utf8_lossy(&raw[body_start..body_end]).to_string();
+    seen.lock().expect("请求记录锁").push(body);
+
+    let index = counter.fetch_add(1, Ordering::SeqCst);
+    let frames: Vec<&str> = if index == 0 {
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":\"README.md\"}"}}]}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]
+    } else {
+        vec![
+            r#"{"choices":[{"index":0,"delta":{"content":"done"}}]}"#,
+            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        ]
+    };
+    let mut payload = String::new();
+    for frame in frames {
+        payload.push_str("data: ");
+        payload.push_str(frame);
+        payload.push_str("\n\n");
+    }
+    payload.push_str("data: [DONE]\n\n");
+
+    let response = format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{payload}",
+        payload.len()
+    );
+    stream.write_all(response.as_bytes())?;
+    stream.flush()
+}
+
+#[test]
+fn agent_run_persists_tool_call_and_result_pair() {
+    let data = TempDataDir::new("agent-tools");
+    let workspace = unique_temp_dir("ai-ide-agent-tools", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from mock\n").expect("写 README");
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "脚本化上游");
+
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let started = start_agent(&mut core, &provider_id, None, "读 README 并总结");
+    let session_id = started["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_string();
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished(&mut core);
+    assert_eq!(finished["status"], json!("completed"));
+    assert_eq!(finished["summary"], json!("done"));
+
+    let messages = core.ok("session.messages", json!({ "session_id": session_id }));
+    let messages = messages["messages"].as_array().expect("messages");
+    assert_eq!(
+        messages.len(),
+        4,
+        "user / assistant(tool_calls) / tool / assistant"
+    );
+    assert_eq!(messages[0]["role"], json!("user"));
+    assert_eq!(messages[1]["role"], json!("assistant"));
+    assert_eq!(messages[1]["tool_calls"][0]["name"], json!("read"));
+    assert_eq!(messages[2]["role"], json!("tool"));
+    assert_eq!(
+        messages[2]["tool_call_id"], messages[1]["tool_calls"][0]["id"],
+        "tool 结果必须回应同一个 call id"
+    );
+    assert!(
+        messages[2]["content"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hello from mock"),
+        "工具结果应包含文件正文：{}",
+        messages[2]["content"]
+    );
+    assert_eq!(messages[3]["role"], json!("assistant"));
+    assert_eq!(messages[3]["content"], json!("done"));
+    assert_eq!(messages[1]["run_id"], json!(run_id));
+
+    // 第二次模型请求必须带着 tool 结果回灌，而不是只把工具调用记在库里。
+    let bodies = upstream.bodies();
+    assert_eq!(bodies.len(), 2, "应发生两次模型请求");
+    assert!(
+        bodies[1].contains("\"role\":\"tool\""),
+        "第二次请求应包含 tool 消息：{}",
+        bodies[1]
+    );
+
+    // 事件面：工具调用开始与结果成对出现。
+    let methods = core
+        .events()
+        .iter()
+        .filter_map(|event| event["method"].as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        methods.contains(&"agent.tool_call"),
+        "缺少 tool_call: {methods:?}"
+    );
+    assert!(
+        methods.contains(&"agent.tool_result"),
+        "缺少 tool_result: {methods:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}

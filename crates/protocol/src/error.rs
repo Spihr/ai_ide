@@ -60,6 +60,24 @@ impl ErrorCode {
     pub const CANCELLED: Self = Self(4001);
     pub const PROTOCOL_VERSION_MISMATCH: Self = Self(4002);
 
+    // ---------- 41xx Agent 编排（M9） ----------
+    /// `profile_id` 不在预设注册表里。
+    pub const AGENT_PROFILE_UNKNOWN: Self = Self(4101);
+    /// `agent.get` / `agent.send` 找不到运行（`agent.stop` 保持幂等，不报此码）。
+    pub const AGENT_RUN_NOT_FOUND: Self = Self(4102);
+    /// spawn 超过最大深度。
+    pub const AGENT_DEPTH_EXCEEDED: Self = Self(4103);
+    /// 单个 Lead 的子 run 数超过上限。
+    pub const AGENT_CHILDREN_LIMIT: Self = Self(4104);
+    /// 全局并发 run 数超过上限。
+    pub const AGENT_RUN_LIMIT: Self = Self(4105);
+    /// 模型调用了当前 Agent 预设未授权的工具。
+    pub const AGENT_TOOL_FILTERED: Self = Self(4106);
+    /// 逐文件写锁超时。
+    pub const AGENT_WRITE_LOCKED: Self = Self(4107);
+    /// 历史窗口压缩后仍超预算。
+    pub const AGENT_HISTORY_OVERFLOW: Self = Self(4108);
+
     // ---------- 5xxx 会话持久化 ----------
     /// 会话不存在：读取 / 追加消息 / 改名 / 删除都可能命中。
     pub const SESSION_NOT_FOUND: Self = Self(5001);

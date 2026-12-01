@@ -43,12 +43,15 @@ use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
 use ai_ide_protocol::dto::{
     AgentApprovalRequiredEvent, AgentDecideParams, AgentDecideResult, AgentFinishedEvent,
-    AgentMode, AgentPermissionOverride, AgentRunStatus, AgentStartParams, AgentStartResult,
-    AgentStopParams, AgentStopResult, ApprovalDecision, ApprovalRisk, ChatContext, ChatMessage,
-    ChatParams, ChatRole, ChatToolCall, ModelRef, ToolChoice,
+    AgentListParams, AgentListResult, AgentMode, AgentPermissionOverride, AgentRunStatus,
+    AgentRunView, AgentStartParams, AgentStartResult, AgentStartedEvent, AgentStopParams,
+    AgentStopResult, ApprovalDecision, ApprovalRisk, ChatContext, ChatMessage, ChatParams,
+    ChatRole, ChatToolCall, ModelRef, ToolChoice,
 };
 use ai_ide_protocol::{methods, ErrorCode, ErrorObject, Request};
-use ai_ide_store::{audit_kind, NewAuditEvent, Store};
+use ai_ide_store::{
+    audit_kind, NewAgentRun, NewAuditEvent, NewMessage, NewSession, Store, StoreError,
+};
 use ai_ide_workspace::Workspace;
 use async_trait::async_trait;
 use tokio::sync::mpsc::unbounded_channel;
@@ -272,6 +275,181 @@ impl AgentHub {
 }
 
 // ---------------------------------------------------------------------------
+// M9 P0：会话、历史与落库
+// ---------------------------------------------------------------------------
+
+/// 确认 / 创建本次运行的会话。
+///
+/// - 调用方给了 `session_id`：必须存在（Store 可用时校验），否则回 5001；
+/// - 没给：Store 可用时按 goal 建一个会话；
+/// - Store 不可用：返回 `None`，运行照跑但不落库（UI 会看到 null）。
+async fn prepare_session(
+    store: &Option<Store>,
+    params: &AgentStartParams,
+    workspace: Option<&Workspace>,
+) -> Result<Option<String>, ErrorObject> {
+    if let Some(session_id) = &params.session_id {
+        if let Some(store) = store {
+            match store.get_session(session_id).await {
+                Ok(Some(_)) => {}
+                Ok(None) => return Err(session_not_found(session_id)),
+                Err(err) => return Err(store_error_object(err)),
+            }
+        }
+        return Ok(Some(session_id.clone()));
+    }
+
+    let Some(store) = store else {
+        return Ok(None);
+    };
+
+    let title = {
+        let raw = params.goal.trim();
+        let cut: String = raw.chars().take(40).collect();
+        if cut.is_empty() {
+            "Agent 运行".to_string()
+        } else {
+            format!("Agent · {cut}")
+        }
+    };
+    let mut new = NewSession::new(title);
+    if let Some(workspace) = workspace {
+        new = new.with_workspace_path(workspace.root.to_string_lossy().to_string());
+    }
+    let session = store
+        .create_session(new)
+        .await
+        .map_err(store_error_object)?;
+    Ok(Some(session.id))
+}
+
+fn session_not_found(session_id: &str) -> ErrorObject {
+    ErrorObject::new(
+        ErrorCode::SESSION_NOT_FOUND,
+        format!("会话不存在: {session_id}"),
+    )
+    .with_data(serde_json::json!({ "session_id": session_id }))
+}
+
+fn store_error_object(err: StoreError) -> ErrorObject {
+    match err {
+        StoreError::SessionNotFound(id) => session_not_found(&id),
+        other => ErrorObject::new(ErrorCode::STORE_ERROR, format!("会话库读写失败：{other}")),
+    }
+}
+
+/// 历史窗口的粗略字符预算：约 12k token × 4 字符/token。
+///
+/// 这里不引 tiktoken 精确计数：历史只是「给模型一点上下文」，宁可保守少带，
+/// 也不要在每轮启动时为一个近似值做一次全量编码。精确计费仍由上游 `usage` 回传。
+const HISTORY_CHAR_BUDGET: usize = 48_000;
+
+/// 读最近一段会话历史，供 Agent 续聊。
+///
+/// 只取 `is_subagent = false` 的消息：子 Agent 的中间步骤不回灌主上下文。
+/// 同时做最小配对清理——孤立的 tool 结果、以及带 tool_calls 但结果不全的末尾
+/// assistant 都丢掉，否则上游会以「tool 消息没有对应调用」为由整轮拒绝。
+async fn load_history(
+    store: &Store,
+    session_id: &str,
+    limit: u32,
+) -> Result<Vec<ChatMessage>, StoreError> {
+    let limit = i64::from(limit.clamp(1, 200));
+    let rows = store.list_recent_messages(session_id, limit).await?;
+
+    let mut history: Vec<ChatMessage> = Vec::new();
+    let mut known_calls: Vec<String> = Vec::new();
+    for row in rows {
+        if row.is_subagent || row.role == ChatRole::System {
+            continue;
+        }
+        if row.role == ChatRole::Tool {
+            let Some(call_id) = row.tool_call_id.as_deref() else {
+                continue;
+            };
+            if !known_calls.iter().any(|id| id == call_id) {
+                continue;
+            }
+        }
+        if row.role == ChatRole::Assistant {
+            for call in &row.tool_calls {
+                known_calls.push(call.id.clone());
+            }
+        }
+        history.push(row.to_chat_message());
+    }
+
+    while history
+        .first()
+        .map(|message| message.role == ChatRole::Tool)
+        .unwrap_or(false)
+    {
+        history.remove(0);
+    }
+    // 条数上限之外再压一道字符预算：从最旧处丢，丢到预算内为止。
+    while history.len() > 1
+        && history
+            .iter()
+            .map(|message| message.content.chars().count())
+            .sum::<usize>()
+            > HISTORY_CHAR_BUDGET
+    {
+        history.remove(0);
+    }
+    while history
+        .first()
+        .map(|message| message.role == ChatRole::Tool)
+        .unwrap_or(false)
+    {
+        history.remove(0);
+    }
+    while let Some(last) = history.last() {
+        if last.role != ChatRole::Assistant || last.tool_calls.is_empty() {
+            break;
+        }
+        let complete = last.tool_calls.iter().all(|call| {
+            history.iter().any(|message| {
+                message.role == ChatRole::Tool
+                    && message.tool_call_id.as_deref() == Some(call.id.as_str())
+            })
+        });
+        if complete {
+            break;
+        }
+        history.pop();
+    }
+
+    Ok(history)
+}
+
+/// 把一次运行新增的助手 / 工具消息按顺序落库。
+///
+/// 失败只告警：消息已经产生，不该因为库抖一下把运行判失败；下一轮历史会缺这一截，
+/// 但比「工具跑完了却报错」可接受。
+async fn persist_outcome(ctx: &RunCtx, outcome: &RunOutcome) {
+    let (Some(store), Some(session)) = (&ctx.store, &ctx.session_id) else {
+        return;
+    };
+    let start = outcome.messages.len().saturating_sub(outcome.appended);
+    for message in &outcome.messages[start..] {
+        let mut new =
+            NewMessage::from_chat(session, message).with_agent(&ctx.agent_id, &ctx.run_id, false);
+        if message.role == ChatRole::Assistant {
+            new = new.with_model_ref(ctx.model_ref.clone());
+        }
+        if let Err(err) = store.append_message(new).await {
+            warn!(
+                run_id = %ctx.run_id,
+                role = ?message.role,
+                error = %err,
+                "Agent 消息落库失败，后续历史会缺这一段"
+            );
+            break;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // agent.start
 // ---------------------------------------------------------------------------
 
@@ -308,9 +486,10 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
 
     // 4) 工作区与上下文引用。`chat` 模式不跑工具，没开工作区也能聊；其余模式必须
     //    有工作区——工具的目标就是它，没有工作区等于无的放矢。
+    //    M9：带 `workspace_id` 时按 id 取，不再只认活动工作区。
     let needs_workspace = params.mode != AgentMode::Chat || !params.context_refs.is_empty();
     let workspace = if needs_workspace {
-        match state.workspace(None) {
+        match state.workspace(params.workspace_id.as_deref()) {
             Ok(workspace) => Some(workspace),
             Err(err) => return peer.respond_error(&req.id, &workspace_error(&err)).await,
         }
@@ -318,7 +497,21 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         None
     };
 
-    // 5) 引用内容在**受理前**渲染完。越界路径要让请求当场失败（`1002`），而不是先回
+    // 5) 运行身份与会话。M9 P0 起，Agent 消息由内核落库：没有会话就新建一个，
+    //    并把用户目标作为第一条消息写进去；UI 只负责把回执里的 session_id 切过去。
+    let run_id = Uuid::new_v4().to_string();
+    let profile_id = params
+        .profile_id
+        .clone()
+        .unwrap_or_else(|| "lead".to_string());
+    let agent_id = profile_id.clone();
+    let store = state.store().cloned();
+    let session_id = match prepare_session(&store, &params, workspace.as_deref()).await {
+        Ok(id) => id,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+
+    // 6) 引用内容在**受理前**渲染完。越界路径要让请求当场失败（`1002`），而不是先回
     //    `run_id`、再补一条含糊的失败事件——那时 UI 已经在等事件了。
     let injection = match (&workspace, params.context_refs.is_empty()) {
         (Some(workspace), false) => {
@@ -348,9 +541,78 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         _ => None,
     };
 
-    // 6) 登记运行句柄。`run_id` 由内核生成：让调用方指定会让「同 id 并发」变成
+    // 7) 组装首轮消息：角色提示 → 引用 → 会话历史 → 本次目标。
+    //    先组装再落用户消息：历史超预算时请求当场失败，不会在库里留下一条
+    //    「用户说了但 Agent 没跑」的重复消息。
+    let mut messages = vec![ChatMessage {
+        role: ChatRole::System,
+        content: SYSTEM_PROMPT.to_string(),
+        attachments: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    }];
+    if let Some(injected) = injection {
+        messages.push(ChatMessage {
+            role: ChatRole::System,
+            content: injected,
+            attachments: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        });
+    }
+    if let (Some(store), Some(session)) = (&store, &session_id) {
+        match load_history(store, session, params.history_limit.unwrap_or(40)).await {
+            Ok(history) => messages.extend(history),
+            Err(err) => {
+                return peer.respond_error(&req.id, &store_error_object(err)).await;
+            }
+        }
+    }
+    messages.push(ChatMessage {
+        role: ChatRole::User,
+        content: if params.goal.trim().is_empty() {
+            "（未给出目标）".to_string()
+        } else {
+            params.goal.clone()
+        },
+        attachments: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    });
+
+    // 8) 内核代写用户消息（M9 ADR-02）。Store 不可用时降级为「只跑不落库」。
+    let user_message_id = match (&store, &session_id) {
+        (Some(store), Some(session)) => {
+            match store
+                .append_message(
+                    NewMessage::user(session, &params.goal).with_agent(&agent_id, &run_id, false),
+                )
+                .await
+            {
+                Ok(message) => Some(message.id),
+                Err(err) => {
+                    return peer.respond_error(&req.id, &store_error_object(err)).await;
+                }
+            }
+        }
+        _ => None,
+    };
+
+    // 9) 运行树先登记再受理：后面的 `agent.list` 与重启扫描都靠这一行。
+    if let Some(store) = &store {
+        let session = session_id.clone().unwrap_or_default();
+        let mut run =
+            NewAgentRun::new(&session, &agent_id, &profile_id, &params.goal).with_id(&run_id);
+        if let Some(workspace) = &workspace {
+            run = run.with_workspace_path(workspace.root.to_string_lossy().to_string());
+        }
+        if let Err(err) = store.insert_agent_run(run).await {
+            return peer.respond_error(&req.id, &store_error_object(err)).await;
+        }
+    }
+
+    // 10) 登记运行句柄。`run_id` 由内核生成：让调用方指定会让「同 id 并发」变成
     //    一个必须处理的错误面，而它对本协议没有价值。
-    let run_id = Uuid::new_v4().to_string();
     let hub = state.agent();
     let steps = Arc::new(AtomicU32::new(0));
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -367,11 +629,28 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         return peer.respond_error(&req.id, &err).await;
     }
 
-    // 7) 先回结果，再开跑：`{run_id}` 是「已受理」的回执，内容是后续事件的事。
+    // 11) 先回结果，再开跑：`{run_id}` 是「已受理」的回执，内容是后续事件的事。
     peer.respond(
         &req.id,
         &AgentStartResult {
             run_id: run_id.clone(),
+            session_id: session_id.clone(),
+            user_message_id,
+        },
+    )
+    .await;
+
+    // 受理之后立刻发 started：UI 的团队视图要能在首轮模型返回前就显示「谁在跑」。
+    peer.notify(
+        methods::event::AGENT_STARTED,
+        &AgentStartedEvent {
+            run_id: run_id.clone(),
+            parent_run_id: None,
+            session_id: session_id.clone(),
+            agent_id: agent_id.clone(),
+            profile_id: profile_id.clone(),
+            goal: params.goal.clone(),
+            mode: params.mode,
         },
     )
     .await;
@@ -380,10 +659,11 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         peer: run_peer,
         hub,
         run_id: run_id.clone(),
+        agent_id,
+        profile_id,
         model_ref: params.model_ref.clone(),
-        goal: params.goal.clone(),
         mode: params.mode,
-        session_id: params.session_id.clone(),
+        session_id,
         limits: RunLimits::new(
             DEFAULT_MAX_ROUNDS,
             params.max_steps.unwrap_or(DEFAULT_MAX_STEPS),
@@ -392,7 +672,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         steps,
         cancelled,
         cancel,
-        store: state.store().cloned(),
+        store,
         mcp: state.mcp().map(Arc::clone),
         plugins: Arc::clone(state.plugins()),
     };
@@ -405,7 +685,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         "受理 agent 运行"
     );
     tokio::spawn(async move {
-        drive_run(ctx, provider, workspace, injection).await;
+        drive_run(ctx, provider, workspace, messages).await;
     });
 }
 
@@ -433,6 +713,61 @@ fn validate_start(params: &AgentStartParams) -> Option<ErrorObject> {
         ));
     }
     None
+}
+
+// ---------------------------------------------------------------------------
+// agent.list
+// ---------------------------------------------------------------------------
+
+/// 列运行树（M9 P0）。只读查询：不改变任何运行状态。
+pub async fn list(peer: &Peer, state: &AppState, req: &Request) {
+    let params: AgentListParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+
+    let Some(store) = state.store() else {
+        let err = ErrorObject::new(ErrorCode::STORE_UNAVAILABLE, "会话库未就绪，无法列出运行");
+        return peer.respond_error(&req.id, &err).await;
+    };
+
+    match store
+        .list_agent_runs(
+            params.session_id.as_deref(),
+            params.workspace_path.as_deref(),
+            params.limit.map(i64::from),
+        )
+        .await
+    {
+        Ok(runs) => {
+            let result = AgentListResult {
+                runs: runs.iter().map(to_run_view).collect(),
+            };
+            peer.respond(&req.id, &result).await;
+        }
+        Err(err) => {
+            let error = ErrorObject::new(ErrorCode::STORE_ERROR, format!("读取运行树失败：{err}"));
+            peer.respond_error(&req.id, &error).await;
+        }
+    }
+}
+
+fn to_run_view(run: &ai_ide_store::AgentRun) -> AgentRunView {
+    AgentRunView {
+        run_id: run.id.clone(),
+        parent_run_id: run.parent_run_id.clone(),
+        session_id: run.session_id.clone(),
+        agent_id: run.agent_id.clone(),
+        profile_id: run.profile_id.clone(),
+        status: run.status,
+        goal: run.goal.clone(),
+        summary: run.summary.clone(),
+        steps: run.steps,
+        usage: run.usage.clone(),
+        artifacts: run.artifacts.clone(),
+        created_at_ms: run.created_at,
+        finished_at_ms: run.finished_at,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -516,8 +851,9 @@ struct RunCtx {
     peer: Arc<Peer>,
     hub: Arc<AgentHub>,
     run_id: String,
+    agent_id: String,
+    profile_id: String,
     model_ref: ModelRef,
-    goal: String,
     mode: AgentMode,
     /// 原样回落：M4 还没有会话持久化，留作下一片切片的入口。
     session_id: Option<String>,
@@ -547,7 +883,7 @@ async fn drive_run(
     ctx: RunCtx,
     provider: Arc<dyn Provider>,
     workspace: Option<Arc<Workspace>>,
-    injection: Option<String>,
+    messages: Vec<ChatMessage>,
 ) {
     let model = ProviderTurn {
         provider,
@@ -556,37 +892,6 @@ async fn drive_run(
         tools: ctx.mode != AgentMode::Chat,
         cancel: ctx.cancel.clone(),
     };
-
-    // 首轮消息：系统提示 → 引用材料 → 用户目标。
-    // 顺序是有意的——外部材料放在目标之前，模型读到时已有全局视角。
-    let mut messages = vec![ChatMessage {
-        role: ChatRole::System,
-        content: SYSTEM_PROMPT.to_string(),
-        attachments: Vec::new(),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-    }];
-    if let Some(injected) = injection {
-        messages.push(ChatMessage {
-            role: ChatRole::System,
-            content: injected,
-            attachments: Vec::new(),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-        });
-    }
-    let goal = if ctx.goal.trim().is_empty() {
-        "（未给出目标）".to_string()
-    } else {
-        ctx.goal.clone()
-    };
-    messages.push(ChatMessage {
-        role: ChatRole::User,
-        content: goal,
-        attachments: Vec::new(),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
-    });
 
     let (status, summary) = if ctx.mode == AgentMode::Chat {
         single_turn(&model, messages, &ctx).await
@@ -601,6 +906,23 @@ async fn drive_run(
     };
 
     let steps = ctx.steps.load(Ordering::SeqCst);
+    // 先收尾运行树，再发事件：`agent.list` 与 UI 的 finished 处理看到的终态一致。
+    if let Some(store) = &ctx.store {
+        if let Err(err) = store
+            .finish_agent_run(
+                &ctx.run_id,
+                status,
+                summary.as_deref(),
+                steps,
+                None,
+                &[],
+                None,
+            )
+            .await
+        {
+            warn!(run_id = %ctx.run_id, error = %err, "Agent 运行收尾落库失败");
+        }
+    }
     // 先摘登记再发事件：登记表里留一条已结束的运行，会让同 id 的停止请求误命中。
     ctx.hub.finish_run(&ctx.run_id);
     ctx.peer
@@ -611,11 +933,16 @@ async fn drive_run(
                 status,
                 steps,
                 summary,
+                parent_run_id: None,
+                usage: None,
+                artifacts: Vec::new(),
             },
         )
         .await;
     info!(
         run_id = %ctx.run_id,
+        agent_id = %ctx.agent_id,
+        profile_id = %ctx.profile_id,
         session_id = ?ctx.session_id,
         status = ?status,
         steps,
@@ -700,10 +1027,12 @@ async fn run_loop(
     };
 
     let tool_ctx = ToolContext::new(workspace);
+    let events = crate::agent_events::RunEvents::new(Arc::clone(&ctx.peer), &ctx.run_id);
     let mut runner = AgentLoop::new(model, &registry)
         .with_gate(&gate)
         .with_limits(ctx.limits)
-        .with_progress(&ctx.steps);
+        .with_progress(&ctx.steps)
+        .with_events(&events);
     if let Some(recorder) = &recorder {
         runner = runner.with_write_hook(recorder);
     }
@@ -711,6 +1040,12 @@ async fn run_loop(
     let outcome = runner
         .run_cancellable(&tool_ctx, messages, &ctx.cancelled)
         .await;
+
+    // M9 P0：本轮新增的助手 / 工具消息落库。放在检查点之前也行，但放在
+    // 「检查点定稿」之前能让审计与消息的顺序更接近真实发生顺序。
+    if let Ok(outcome) = &outcome {
+        persist_outcome(ctx, outcome).await;
+    }
 
     // 收工即定稿：把这一轮改过的文件落成一份检查点，并留一条审计。
     // 必须在 `outcome` 分支前做——被取消 / 撞上限的运行同样改过磁盘，同样该能回滚。
@@ -1050,7 +1385,7 @@ fn approval_args(request: &ApprovalRequest) -> serde_json::Value {
 /// 插件两侧（`fs.write` 写盘、`fs.write.command` 命令）显式列出：它们的档位其实
 /// 与兜底同为「中」，但一旦兜底值将来变严或变松，插件审批卡片会跟着静默漂移，
 /// 而宿主侧的闸门是按清单 `risk` 判的——两边口径必须能各自独立钉住。
-fn risk_of(tool: &str) -> ApprovalRisk {
+pub(crate) fn risk_of(tool: &str) -> ApprovalRisk {
     match tool {
         "run_command" => ApprovalRisk::High,
         "write" | "edit" | "create" | "apply_diff" => ApprovalRisk::Medium,
@@ -1092,6 +1427,9 @@ mod tests {
             context_refs: Vec::new(),
             max_steps: None,
             permissions_override: None,
+            workspace_id: None,
+            profile_id: None,
+            history_limit: None,
         };
         assert!(validate_start(&base).is_none());
 

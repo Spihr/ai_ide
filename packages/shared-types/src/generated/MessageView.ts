@@ -26,6 +26,14 @@ model_ref: ModelRef | null,
  */
 usage: JsonValue | null, 
 /**
+ * 产生该消息的 Agent 实例；普通对话为空。
+ */
+agent_id: string | null, 
+/**
+ * 归属运行；普通对话与分叉后为空。
+ */
+run_id: string | null, 
+/**
  * 创建时刻（Unix 毫秒）。
  */
 created_at_ms: number, };

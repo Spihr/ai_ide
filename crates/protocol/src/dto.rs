@@ -1370,7 +1370,11 @@ pub enum AgentMode {
     Inline,
 }
 
-/// 一次 Agent 运行的终态。
+/// 一次 Agent 运行的状态。
+///
+/// `Running` 只出现在 `agent.list` / `agent.get` 的视图里（在途运行）；
+/// `agent.finished` 永远不会发它。`Interrupted` 由内核启动扫描写入，表示
+/// 「上次进程退出时还在跑」——它不是运行结果，而是恢复态的标记。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(rename_all = "lowercase")]
@@ -1381,6 +1385,10 @@ pub enum AgentRunStatus {
     Failed,
     /// 被 `agent.stop` 或 `$/cancelRequest` 打断。
     Cancelled,
+    /// 在途（仅视图态）。
+    Running,
+    /// 进程重启时仍在跑，已标记中断（仅视图态）。
+    Interrupted,
 }
 
 /// 用户对一次工具调用的裁决动作。
@@ -1447,6 +1455,16 @@ pub struct AgentStartParams {
     /// 权限覆盖；留空即内核默认策略。
     #[serde(default)]
     pub permissions_override: Option<AgentPermissionOverride>,
+    /// 目标工作区 id；缺省用当前活动工作区。
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    /// Agent 预设 id（`lead` / `explore` / `plan` / `coder` / `reviewer`）；缺省 `lead`。
+    #[serde(default)]
+    pub profile_id: Option<String>,
+    /// 历史消息条数上限；缺省用预设的上下文策略。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub history_limit: Option<u32>,
 }
 
 /// `agent.start` 响应结果（立即返回，不等跑完）。
@@ -1455,6 +1473,12 @@ pub struct AgentStartParams {
 pub struct AgentStartResult {
     /// 本次运行的句柄；`agent.stop` / `agent.decide` 与 `agent.*` 事件族都用它。
     pub run_id: String,
+    /// 本次运行归属的会话；`session_id` 为空且内核建了会话时回填。
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// 内核代写的用户消息 id；Store 不可用时为 `None`。
+    #[serde(default)]
+    pub user_message_id: Option<String>,
 }
 
 /// `agent.stop` 请求参数。
@@ -1510,7 +1534,7 @@ pub struct AgentApprovalRequiredEvent {
 }
 
 /// `agent.finished` 事件载荷：一次运行结束。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export)]
 pub struct AgentFinishedEvent {
     pub run_id: String,
@@ -1521,6 +1545,180 @@ pub struct AgentFinishedEvent {
     /// 给用户看的一句话收尾（模型总结或失败原因）。
     #[serde(default)]
     pub summary: Option<String>,
+    /// 父运行；根运行为空。
+    #[serde(default)]
+    pub parent_run_id: Option<String>,
+    /// 本次运行的 token 用量（上游 `usage` 原样透传）。
+    #[serde(default)]
+    pub usage: Option<serde_json::Value>,
+    /// 本次运行产出的可验收物（P0 恒为空）。
+    #[serde(default)]
+    pub artifacts: Vec<AgentArtifact>,
+}
+
+/// 一条运行产出的可验收物。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentArtifact {
+    /// 稳定 id（检查点 id / 文件路径 / 产物 id）。
+    pub id: String,
+    /// 类型：`checkpoint` / `diff` / `test-report` / `document`。
+    pub kind: String,
+    /// 给用户看的标题。
+    pub title: String,
+    /// 工作区相对路径（若有）。
+    #[serde(default)]
+    pub path: Option<String>,
+}
+
+/// 计划项状态（P2 的计划模式用）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTaskStatus {
+    Pending,
+    InProgress,
+    Done,
+}
+
+/// 计划面板里的一条待办。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentTask {
+    pub id: String,
+    pub title: String,
+    pub status: AgentTaskStatus,
+    /// 归属的 Agent 实例；未分配为空。
+    #[serde(default)]
+    pub owner: Option<String>,
+}
+
+/// 一次 Agent 运行在 `agent.list` / `agent.get` 里的视图。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentRunView {
+    pub run_id: String,
+    /// 父运行 id；根运行为空。
+    #[serde(default)]
+    pub parent_run_id: Option<String>,
+    pub session_id: String,
+    /// 实例身份（默认等于 profile_id；同一预设多个实例时带 `#2` 后缀）。
+    pub agent_id: String,
+    /// 预设 id。
+    pub profile_id: String,
+    pub status: AgentRunStatus,
+    pub goal: String,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[ts(type = "number")]
+    pub steps: u32,
+    #[serde(default)]
+    pub usage: Option<serde_json::Value>,
+    #[serde(default)]
+    pub artifacts: Vec<AgentArtifact>,
+    /// 创建时刻（Unix 毫秒）。
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    /// 结束时刻（Unix 毫秒）；在途为空。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub finished_at_ms: Option<i64>,
+}
+
+/// `agent.list` 请求参数。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentListParams {
+    /// 只列该会话的运行；留空表示按 `workspace_path` 或全量。
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// 只列该工作区路径的运行（跨进程稳定的身份）。
+    #[serde(default)]
+    pub workspace_path: Option<String>,
+    /// 返回条数上限；缺省 50，内核夹到 1..=200。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub limit: Option<u32>,
+}
+
+/// `agent.list` 响应结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentListResult {
+    pub runs: Vec<AgentRunView>,
+}
+
+/// `agent.started` 事件载荷：运行已受理。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentStartedEvent {
+    pub run_id: String,
+    #[serde(default)]
+    pub parent_run_id: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    pub agent_id: String,
+    pub profile_id: String,
+    pub goal: String,
+    pub mode: AgentMode,
+}
+
+/// `agent.step` 的阶段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentStepPhase {
+    /// 等模型返回。
+    Thinking,
+    /// 正在执行工具。
+    Tool,
+    /// 收尾。
+    Final,
+}
+
+/// `agent.step` 事件载荷：每一轮的粗粒度进度。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentStepEvent {
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub seq: u64,
+    #[ts(type = "number")]
+    pub step: u32,
+    pub phase: AgentStepPhase,
+}
+
+/// `agent.tool_call` 事件载荷：某次工具调用开始。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentToolCallEvent {
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub call_id: String,
+    pub tool: String,
+    /// 脱敏并截断后的工具参数。
+    pub args: serde_json::Value,
+    pub risk: ApprovalRisk,
+}
+
+/// `agent.tool_result` 事件载荷：某次工具调用结束。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentToolResultEvent {
+    pub run_id: String,
+    #[ts(type = "number")]
+    pub seq: u64,
+    pub call_id: String,
+    pub ok: bool,
+    pub summary: String,
+    #[ts(type = "number")]
+    pub duration_ms: u64,
+    pub truncated: bool,
+    /// 工具级错误码（4103–4107）；成功时为空。
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub code: Option<i32>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1575,6 +1773,12 @@ pub struct MessageView {
     /// 上游用量（`llm.usage` 事件体，原样保存）。
     #[serde(default)]
     pub usage: Option<serde_json::Value>,
+    /// 产生该消息的 Agent 实例；普通对话为空。
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    /// 归属运行；普通对话与分叉后为空。
+    #[serde(default)]
+    pub run_id: Option<String>,
     /// 创建时刻（Unix 毫秒）。
     #[ts(type = "number")]
     pub created_at_ms: i64,
@@ -4417,7 +4621,7 @@ mod tests {
         };
         let json = serde_json::to_value(&value).unwrap();
         assert_eq!(json["protocol_version"]["major"], 1);
-        assert_eq!(json["protocol_version"]["minor"], 0);
+        assert_eq!(json["protocol_version"]["minor"], 1);
         let back: HelloResult = serde_json::from_value(json).unwrap();
         assert_eq!(back, value);
     }
@@ -4556,6 +4760,9 @@ mod tests {
                 status,
                 steps: 3,
                 summary: None,
+                parent_run_id: None,
+                usage: None,
+                artifacts: Vec::new(),
             };
             let json = serde_json::to_value(&event).unwrap();
             assert_eq!(json["status"], expected);
@@ -4570,6 +4777,8 @@ mod tests {
     fn agent_start_and_stop_results_keep_run_id() {
         let started = AgentStartResult {
             run_id: "run-7".into(),
+            session_id: None,
+            user_message_id: None,
         };
         assert_eq!(
             serde_json::to_value(&started).unwrap()["run_id"],
