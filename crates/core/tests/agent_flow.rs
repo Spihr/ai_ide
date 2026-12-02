@@ -179,6 +179,10 @@ struct MockProvider {
 
 impl MockProvider {
     fn start() -> Self {
+        Self::start_with("read", json!({ "path": "README.md" }))
+    }
+
+    fn start_with(tool: &str, arguments: Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
         let port = listener.local_addr().expect("本地地址").port();
         listener.set_nonblocking(true).expect("非阻塞监听");
@@ -188,14 +192,18 @@ impl MockProvider {
         let accepting_stop = Arc::clone(&stop);
         let accepting_seen = Arc::clone(&seen);
         let accepting_counter = Arc::clone(&counter);
+        let tool = tool.to_string();
+        let arguments = arguments.to_string();
         let join = std::thread::spawn(move || {
             while !accepting_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let seen = Arc::clone(&accepting_seen);
                         let counter = Arc::clone(&accepting_counter);
+                        let tool = tool.clone();
+                        let arguments = arguments.clone();
                         std::thread::spawn(move || {
-                            let _ = serve(stream, seen, counter);
+                            let _ = serve(stream, seen, counter, tool, arguments);
                         });
                     }
                     Err(err)
@@ -238,6 +246,8 @@ fn serve(
     mut stream: TcpStream,
     seen: Arc<Mutex<Vec<String>>>,
     counter: Arc<AtomicUsize>,
+    tool: String,
+    arguments: String,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -276,21 +286,32 @@ fn serve(
     seen.lock().expect("请求记录锁").push(body);
 
     let index = counter.fetch_add(1, Ordering::SeqCst);
-    let frames: Vec<&str> = if index == 0 {
+    let frames: Vec<Value> = if index == 0 {
         vec![
-            r#"{"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read","arguments":"{\"path\":\"README.md\"}"}}]}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}"#,
+            json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [{
+                            "index": 0,
+                            "id": "call-1",
+                            "function": { "name": tool, "arguments": arguments }
+                        }]
+                    }
+                }]
+            }),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
         ]
     } else {
         vec![
-            r#"{"choices":[{"index":0,"delta":{"content":"done"}}]}"#,
-            r#"{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+            json!({"choices": [{"index": 0, "delta": {"content": "done"}}]}),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
         ]
     };
     let mut payload = String::new();
     for frame in frames {
         payload.push_str("data: ");
-        payload.push_str(frame);
+        payload.push_str(&frame.to_string());
         payload.push_str("\n\n");
     }
     payload.push_str("data: [DONE]\n\n");
@@ -376,6 +397,56 @@ fn agent_run_persists_tool_call_and_result_pair() {
     assert!(
         methods.contains(&"agent.tool_result"),
         "缺少 tool_result: {methods:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// ADR-04 验收：写盘默认要审批，且审批卡拿到的是完整参数（不只是路径）。
+#[test]
+fn agent_write_requires_approval_and_carries_full_args() {
+    let data = TempDataDir::new("agent-write");
+    let workspace = unique_temp_dir("ai-ide-agent-write", "ws");
+    let upstream = MockProvider::start_with(
+        "write",
+        json!({
+            "path": "out.txt",
+            "content": "hello from approval\n"
+        }),
+    );
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "脚本化写盘上游");
+
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let started = start_agent(&mut core, &provider_id, None, "写一个文件");
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+
+    let approval = core.wait_notification("agent.approval_required");
+    let approval = &approval["params"];
+    assert_eq!(approval["tool"], json!("write"));
+    assert_eq!(approval["args"]["path"], json!("out.txt"));
+    assert_eq!(approval["risk"], json!("medium"));
+    assert_eq!(approval["args"]["content"], json!("hello from approval\n"));
+
+    core.ok(
+        "agent.decide",
+        json!({
+            "run_id": run_id,
+            "approval_id": approval["approval_id"],
+            "decision": "allow_once",
+            "reason": null
+        }),
+    );
+
+    let finished = wait_finished(&mut core);
+    assert_eq!(finished["status"], json!("completed"));
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("out.txt")).expect("写入的文件应存在"),
+        "hello from approval\n"
     );
 
     let _ = std::fs::remove_dir_all(&workspace);

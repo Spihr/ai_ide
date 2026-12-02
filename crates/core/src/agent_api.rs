@@ -1364,6 +1364,14 @@ impl Decider for PeerDecider {
 /// 闸门只把「目标路径」与「命令行」两样东西交出来（`ApprovalRequest` 的全部字段），
 /// 因此这里也只展示这两样——不臆造工具自己的完整参数。
 fn approval_args(request: &ApprovalRequest) -> serde_json::Value {
+    // M9：写盘默认审批后，审批卡必须能看到完整参数（内容 / old_string 等），
+    // 只给路径等于让人盲批。参数先脱敏再展示，避免把密钥类键原样摊开。
+    if let Some(raw) = &request.args_json {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(raw) {
+            return ai_ide_store::redact_value(&value);
+        }
+    }
+
     let mut args = serde_json::Map::new();
     if let Some(path) = &request.path {
         args.insert("path".to_string(), serde_json::Value::String(path.clone()));
@@ -1541,6 +1549,7 @@ mod tests {
             tool: tool.to_string(),
             path: Some("src/a.ts".into()),
             command: None,
+            args_json: None,
             reason: "写入工作区文件".into(),
         };
 
@@ -1620,6 +1629,7 @@ mod tests {
             tool: "edit".into(),
             path: None,
             command: None,
+            args_json: None,
             reason: "改文件".into(),
         });
         assert_eq!(empty, serde_json::json!({}));
@@ -1628,9 +1638,24 @@ mod tests {
             tool: "run_command".into(),
             path: None,
             command: Some("npm test".into()),
+            args_json: None,
             reason: "跑测试".into(),
         });
         assert_eq!(full, serde_json::json!({ "command": "npm test" }));
+
+        // M9：gate 带上原始参数时，审批卡拿到的应是完整参数（而不是只剩路径）。
+        let detailed = approval_args(&ApprovalRequest {
+            tool: "edit".into(),
+            path: Some("src/a.ts".into()),
+            command: None,
+            args_json: Some(
+                serde_json::json!({"path":"src/a.ts","old_string":"a","new_string":"b"})
+                    .to_string(),
+            ),
+            reason: "改文件".into(),
+        });
+        assert_eq!(detailed["old_string"], "a");
+        assert_eq!(detailed["new_string"], "b");
     }
 
     #[test]

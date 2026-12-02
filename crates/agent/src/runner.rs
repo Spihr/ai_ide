@@ -598,7 +598,7 @@ fn write_target(name: &str, arguments: &str, ctx: &ToolContext<'_>) -> Option<Pa
 ///
 /// 纯读取参数、不碰磁盘：路径是否越界、命令是否高危，全交给闸门判。
 fn gate_call<'a>(name: &'a str, args: &'a Value) -> ToolCall<'a> {
-    let mut probe = ToolCall::new(name);
+    let mut probe = ToolCall::new(name).args_json(args.to_string());
     if let Some(path) = args.get("path").and_then(Value::as_str) {
         probe = probe.path(path);
     }

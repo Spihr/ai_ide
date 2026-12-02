@@ -126,6 +126,8 @@ pub struct ToolCall<'a> {
     path: Option<&'a str>,
     program: Option<&'a str>,
     args: Vec<String>,
+    /// 模型给的原始参数 JSON（M9：审批卡要看到完整参数，不能只给路径）。
+    args_json: Option<String>,
 }
 
 impl<'a> ToolCall<'a> {
@@ -136,6 +138,7 @@ impl<'a> ToolCall<'a> {
             path: None,
             program: None,
             args: Vec::new(),
+            args_json: None,
         }
     }
 
@@ -152,6 +155,18 @@ impl<'a> ToolCall<'a> {
         self.program = Some(program);
         self.args = args.to_vec();
         self
+    }
+
+    /// 带上模型给的原始参数 JSON（供审批卡展示完整参数）。
+    #[must_use]
+    pub fn args_json(mut self, raw: impl Into<String>) -> Self {
+        self.args_json = Some(raw.into());
+        self
+    }
+
+    /// 原始参数 JSON（若有）。
+    pub fn args_json_str(&self) -> Option<&str> {
+        self.args_json.as_deref()
     }
 
     /// 工具名。
@@ -191,6 +206,8 @@ pub struct ApprovalRequest {
     pub path: Option<String>,
     /// 命令内容（程序 + 参数拼行）。
     pub command: Option<String>,
+    /// 模型给的原始参数 JSON；审批卡据此展示完整参数。
+    pub args_json: Option<String>,
     /// 为什么要问：给审批界面显示的一句话。
     pub reason: String,
 }
@@ -548,6 +565,7 @@ impl PermissionGate {
             tool: tool.to_string(),
             path: call.path_arg().map(str::to_string),
             command: call.command_line(),
+            args_json: call.args_json_str().map(str::to_string),
             reason,
         };
 
@@ -643,7 +661,18 @@ fn ruling_for_path(ctx: &ToolContext<'_>, call: &ToolCall<'_>, for_write: bool) 
     };
 
     match resolved {
-        Ok(abs) if ctx.guard.contains(&abs) => Ruling::Allow,
+        // M9 ADR-04：工作区内的读默认放行；写类工具改为「逐次询问」。
+        // 免问仍可按「工具 + 目录」记住（`allow_always`），所以常用目录只问一次。
+        Ok(abs) if ctx.guard.contains(&abs) => {
+            if for_write {
+                Ruling::Ask(format!(
+                    "写入 `{}` 需要确认（可在审批卡选择始终允许该目录）",
+                    call.path_arg().unwrap_or("<未命名>")
+                ))
+            } else {
+                Ruling::Allow
+            }
+        }
         // `resolve` 已保证界内；真出现「解析成功却在界外」，保守判拒。
         Ok(abs) => Ruling::Deny(AgentError::Path(PathError::OutOfWorkspace {
             path: abs.display().to_string(),
@@ -787,7 +816,7 @@ mod tests {
     // ---------------------------------------------------------- 三态判定
 
     #[test]
-    fn read_and_write_inside_the_workspace_are_allowed_by_policy() {
+    fn reads_inside_workspace_are_allowed_but_writes_ask() {
         let sandbox = Sandbox::new("perm-inside");
         let ctx = sandbox.ctx();
         let gate = PermissionGate::new();
@@ -796,14 +825,24 @@ mod tests {
             ToolCall::new("read").path("a.txt"),
             ToolCall::new("list").path("src"),
             ToolCall::new("grep").path("src/a.rs"),
+        ] {
+            assert!(
+                matches!(gate.ruling(&ctx, &call), Ruling::Allow),
+                "工作区内的只读 `{}` 应放行",
+                call.tool_name()
+            );
+        }
+
+        // M9 ADR-04：写类默认逐次询问（可「始终允许」该目录）。
+        for call in [
             ToolCall::new("write").path("src/a.rs"),
             ToolCall::new("edit").path("src/a.rs"),
             ToolCall::new("create").path("src/new.rs"),
             ToolCall::new("apply_diff").path("src/a.rs"),
         ] {
             assert!(
-                matches!(gate.ruling(&ctx, &call), Ruling::Allow),
-                "工作区内的 `{}` 应放行",
+                matches!(gate.ruling(&ctx, &call), Ruling::Ask(_)),
+                "工作区内的写类 `{}` 应询问",
                 call.tool_name()
             );
         }
