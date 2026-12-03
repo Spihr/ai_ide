@@ -23,6 +23,10 @@ impl Tool for ReadTool {
         NAME
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "读取工作区内一个文件，返回带行号的文本。单次最多 2000 行 / 256 KiB，超出会在标签上标 truncated=lines|bytes。"
     }

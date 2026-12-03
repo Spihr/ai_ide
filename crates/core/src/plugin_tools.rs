@@ -70,6 +70,10 @@ impl Tool for PluginToolBridge {
         &self.info.namespaced_name
     }
 
+    fn read_only(&self) -> bool {
+        self.info.risk == PluginToolRisk::Read
+    }
+
     fn description(&self) -> &str {
         &self.description
     }

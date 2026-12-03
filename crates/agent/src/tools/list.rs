@@ -21,6 +21,10 @@ impl Tool for ListTool {
         NAME
     }
 
+    fn read_only(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &str {
         "列出工作区内一个目录的条目（目录优先、再按名称排序）。默认只列一层，depth 可递归，上限 8 层；忽略规则命中的条目会被过滤。"
     }

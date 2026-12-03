@@ -111,6 +111,11 @@ pub trait Tool: Send + Sync {
     /// 执行。
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError>;
 
+    /// 是否只读（P2 并行调度用）。默认 false，写工具必须保持串行。
+    fn read_only(&self) -> bool {
+        false
+    }
+
     /// 协议声明。
     fn spec(&self) -> ToolSpec {
         ToolSpec {

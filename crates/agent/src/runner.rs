@@ -38,7 +38,7 @@ use crate::error::AgentError;
 use crate::event::{RunEventSink, StepPhase};
 use crate::message;
 use crate::permission::{PermissionGate, Ruling, ToolCall};
-use crate::registry::{ToolContext, ToolOutcome, ToolRegistry};
+use crate::registry::{Tool, ToolContext, ToolOutcome, ToolRegistry};
 use ai_ide_protocol::dto::{ChatMessage, ChatRole, ChatToolCall, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -398,7 +398,7 @@ impl<'a> AgentLoop<'a> {
                 && reply
                     .tool_calls
                     .iter()
-                    .all(|call| is_parallel_read(&call.name));
+                    .all(|call| is_parallel_read(self.registry, &call.name));
             if batch_ok {
                 let mut gate_ok = true;
                 if let Some(gate) = self.gate {
@@ -764,8 +764,8 @@ fn write_target(name: &str, arguments: &str, ctx: &ToolContext<'_>) -> Option<Pa
 /// 运行时（单测常见）不能调用它，否则 panic，所以按 flavor 分流。真正的执行池与
 /// 并发压测仍留 P2-01 的后续评估，这里先把「同步工具拖死并行 run」的已知风险降下来。
 /// P2-02：可并行执行的只读工具。
-fn is_parallel_read(name: &str) -> bool {
-    matches!(name, "read" | "list" | "grep")
+fn is_parallel_read(registry: &ToolRegistry, name: &str) -> bool {
+    registry.get(name).is_some_and(Tool::read_only)
 }
 
 fn dispatch_tool(
