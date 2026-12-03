@@ -797,8 +797,12 @@ fn run_tree_survives_core_restart() {
     assert_eq!(got["run"]["goal"], json!("重启前跑一次"));
     let children = got["children"].as_array().expect("children");
     assert_eq!(children.len(), 2);
-    assert!(children.iter().all(|child| child["parent_run_id"] == json!(parent)));
-    assert!(children.iter().all(|child| child["status"] == json!("completed")));
+    assert!(children
+        .iter()
+        .all(|child| child["parent_run_id"] == json!(parent)));
+    assert!(children
+        .iter()
+        .all(|child| child["status"] == json!("completed")));
 
     let runs = restarted.ok("agent.list", json!({ "limit": 20 }));
     assert!(runs["runs"].as_array().expect("runs").len() >= 2);
