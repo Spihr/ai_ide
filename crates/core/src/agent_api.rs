@@ -933,6 +933,31 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         }
     };
     let store = state.store().cloned();
+    let goal_id = params
+        .goal_id
+        .clone()
+        .filter(|value| !value.trim().is_empty());
+    if let Some(goal_id) = goal_id.as_deref() {
+        let Some(store) = store.as_ref() else {
+            let err = ErrorObject::internal("存储未就绪，无法关联目标");
+            return peer.respond_error(&req.id, &err).await;
+        };
+        match store.get_goal(goal_id).await {
+            Ok(Some(goal)) if goal.status == "active" => {}
+            Ok(Some(_)) => {
+                let err = ErrorObject::invalid_params("目标不是 active 状态");
+                return peer.respond_error(&req.id, &err).await;
+            }
+            Ok(None) => {
+                let err = ErrorObject::invalid_params("目标不存在");
+                return peer.respond_error(&req.id, &err).await;
+            }
+            Err(err) => {
+                let err = ErrorObject::internal(format!("读取目标失败：{err}"));
+                return peer.respond_error(&req.id, &err).await;
+            }
+        }
+    }
     let session_id = match prepare_session(&store, &params, workspace.as_deref()).await {
         Ok(id) => id,
         Err(err) => return peer.respond_error(&req.id, &err).await,
@@ -1179,6 +1204,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
             params.max_steps.unwrap_or(profile.limits.max_steps),
         ),
         profile,
+        goal_id,
         override_rules: params.permissions_override.clone().unwrap_or_default(),
         steps,
         cancelled,
@@ -1482,6 +1508,8 @@ struct RunCtx {
     parent_run_id: Option<String>,
     /// 本次运行的预设：提示词已用于首轮，工具裁剪 / 权限 / 上限在这里取。
     profile: AgentProfile,
+    /// 关联的长期目标（P4-01）：成功结束后推进轮次，达到上限自动 completed。
+    goal_id: Option<String>,
     model_ref: ModelRef,
     /// 子 run 覆盖模型时按 provider_id 重新取用（P1-05）。
     llm: Option<Arc<LlmRuntime>>,
@@ -1594,6 +1622,7 @@ pub(crate) fn spawn_child(
         profile_id: profile.id.clone(),
         parent_run_id: Some(context.parent_run_id.clone()),
         profile: profile.clone(),
+        goal_id: None,
         model_ref: model_ref.clone(),
         llm: context.llm.clone(),
         mode: AgentMode::Agent,
@@ -1717,6 +1746,14 @@ async fn drive_run(
             .await
         {
             warn!(run_id = %ctx.run_id, error = %err, "Agent 运行收尾落库失败");
+        }
+    }
+    // P4-01：只有成功结束才推进目标轮次；失败/取消保持 active，交给用户或续跑策略判断。
+    if status == AgentRunStatus::Completed {
+        if let (Some(store), Some(goal_id)) = (&ctx.store, ctx.goal_id.as_deref()) {
+            if let Err(err) = store.advance_goal(goal_id, &ctx.run_id).await {
+                warn!(goal_id, run_id = %ctx.run_id, error = %err, "目标轮次推进失败");
+            }
         }
     }
     // 先摘登记再发事件：登记表里留一条已结束的运行，会让同 id 的停止请求误命中。
@@ -2605,6 +2642,7 @@ mod tests {
             profile_id: None,
             history_limit: None,
             skill_id: None,
+            goal_id: None,
         };
         assert!(validate_start(&base).is_none());
 

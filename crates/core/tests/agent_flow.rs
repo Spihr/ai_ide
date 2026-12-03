@@ -976,6 +976,59 @@ fn subdir_rules_follow_referenced_file() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P4-01：Agent 成功结束后推进 goal 轮次，达到 max_rounds 自动 completed。
+#[test]
+fn agent_run_advances_goal_rounds() {
+    let data = TempDataDir::new("agent-goal");
+    let workspace = unique_temp_dir("ai-ide-agent-goal", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from goal\n").expect("README");
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "目标上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let created = core.ok(
+        "goal.create",
+        json!({ "title": "读 README", "objective": "读一遍 README", "max_rounds": 2 }),
+    );
+    let goal_id = created["goal_id"].as_str().expect("goal_id");
+
+    for round in 1..=2 {
+        let started = core.ok(
+            "agent.start",
+            json!({
+                "session_id": null,
+                "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+                "goal": "读 README",
+                "mode": "agent",
+                "context_refs": [],
+                "max_steps": 2,
+                "goal_id": goal_id,
+            }),
+        );
+        let run_id = started["run_id"].as_str().expect("run_id").to_string();
+        let finished = wait_finished_for(&mut core, &run_id);
+        assert_eq!(finished["status"], json!("completed"));
+        let listed = core.ok("goal.list", json!({ "limit": 10 }));
+        let goal = listed["goals"]
+            .as_array()
+            .expect("goals")
+            .iter()
+            .find(|goal| goal["goal_id"] == json!(goal_id))
+            .cloned()
+            .expect("goal");
+        assert_eq!(goal["rounds"], json!(round));
+        assert_eq!(
+            goal["status"],
+            json!(if round == 1 { "active" } else { "completed" })
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");

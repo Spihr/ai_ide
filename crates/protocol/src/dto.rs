@@ -1468,6 +1468,9 @@ pub struct AgentStartParams {
     /// 本次运行首轮注入的技能 id（P3 epic）；留空不注入。
     #[serde(default)]
     pub skill_id: Option<String>,
+    /// 关联的长期目标（P4-01）；运行成功结束后推进该目标的轮次。
+    #[serde(default)]
+    pub goal_id: Option<String>,
 }
 
 /// `agent.start` 响应结果（立即返回，不等跑完）。

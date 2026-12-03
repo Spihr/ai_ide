@@ -51,4 +51,8 @@ history_limit: number | null,
 /**
  * 本次运行首轮注入的技能 id（P3 epic）；留空不注入。
  */
-skill_id: string | null, };
+skill_id: string | null, 
+/**
+ * 关联的长期目标（P4-01）；运行成功结束后推进该目标的轮次。
+ */
+goal_id: string | null, };
