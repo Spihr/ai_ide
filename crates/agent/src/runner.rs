@@ -47,6 +47,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
+use tracing::warn;
 
 /// 默认最大轮数（模型调用次数）。
 pub const DEFAULT_MAX_ROUNDS: u32 = 24;
@@ -230,6 +231,16 @@ impl<'a> AgentLoop<'a> {
     pub fn with_hooks(mut self, hooks: &'a Hooks) -> Self {
         self.hooks = Some(hooks);
         self
+    }
+
+    fn run_post_hook(&self, call: &ChatToolCall, ok: bool, summary: &str, code: Option<i32>) {
+        let Some(hooks) = self.hooks else {
+            return;
+        };
+        if let Err(err) = hooks.post_tool_use(&call.name, &call.arguments, ok, summary, code) {
+            // post hook 失败不能改已经发生的工具结果，只留日志。
+            warn!(tool = %call.name, error = %err, "post_tool_use hook 失败");
+        }
     }
 
     /// 挂上「下一轮边界注入」的队列（P1-05 `send_message` / `agent.send`）。
@@ -475,6 +486,7 @@ impl<'a> AgentLoop<'a> {
                                         None,
                                     );
                                 }
+                                self.run_post_hook(call, true, &outcome.content, None);
                                 results.push(outcome.into_message(&call.id));
                             }
                             Err(err) if err.is_fatal() => {
@@ -677,9 +689,16 @@ impl<'a> AgentLoop<'a> {
                                 }
                             }
                         }
+                        self.run_post_hook(call, true, &outcome.content, None);
                         results.push(outcome.into_message(&call.id));
                     }
                     Err(err) if err.is_fatal() => {
+                        self.run_post_hook(
+                            call,
+                            false,
+                            &err.to_string(),
+                            Some(err.code().as_i32()),
+                        );
                         if let Some(events) = self.events {
                             events.tool_result(
                                 &call.id,
@@ -700,6 +719,7 @@ impl<'a> AgentLoop<'a> {
                     }
                     Err(err) => {
                         let reason = err.to_string();
+                        self.run_post_hook(call, false, &reason, Some(err.code().as_i32()));
                         if let Some(events) = self.events {
                             events.tool_result(
                                 &call.id,

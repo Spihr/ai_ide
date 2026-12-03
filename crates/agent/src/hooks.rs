@@ -30,35 +30,66 @@ pub struct HookCommand {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Hooks {
     pub pre_tool_use: Vec<HookCommand>,
+    pub post_tool_use: Vec<HookCommand>,
 }
 
 impl Hooks {
-    /// 读取 `.aiide/hooks.json`；文件不存在/无 pre 项返回 `None`。
+    /// 读取 `.aiide/hooks.json`；文件不存在/无任何 hook 返回 `None`。
     pub fn load(root: &Path) -> Option<Self> {
         let path = root.join(".aiide").join("hooks.json");
         let text = std::fs::read_to_string(path).ok()?;
         let value: Value = serde_json::from_str(&text).ok()?;
-        let commands = value.get("pre_tool_use")?.as_array()?;
-        let pre_tool_use = commands
-            .iter()
-            .filter_map(parse_command)
-            .collect::<Vec<_>>();
-        if pre_tool_use.is_empty() {
-            return None;
+        let parse = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|items| items.iter().filter_map(parse_command).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let hooks = Self {
+            pre_tool_use: parse("pre_tool_use"),
+            post_tool_use: parse("post_tool_use"),
+        };
+        if hooks.is_empty() {
+            None
+        } else {
+            Some(hooks)
         }
-        Some(Self { pre_tool_use })
     }
 
     /// 是否有任何 hook；runner 用它决定是否禁用只读并行（并行路径不跑 hook）。
     pub fn is_empty(&self) -> bool {
-        self.pre_tool_use.is_empty()
+        self.pre_tool_use.is_empty() && self.post_tool_use.is_empty()
     }
 
     /// 依次跑 pre hooks；任一拒绝/异常都返回错误。
     pub fn pre_tool_use(&self, tool: &str, args: &str) -> Result<(), AgentError> {
         let payload = serde_json::json!({ "tool": tool, "args": args }).to_string();
         for hook in &self.pre_tool_use {
-            hook.run(&payload, tool)?;
+            hook.run_pre(&payload, tool)?;
+        }
+        Ok(())
+    }
+
+    /// 跑 post hooks；失败只返回给调用方记日志，不影响已经发生的工具结果。
+    pub fn post_tool_use(
+        &self,
+        tool: &str,
+        args: &str,
+        ok: bool,
+        summary: &str,
+        code: Option<i32>,
+    ) -> Result<(), AgentError> {
+        let payload = serde_json::json!({
+            "tool": tool,
+            "args": args,
+            "ok": ok,
+            "summary": summary,
+            "code": code,
+        })
+        .to_string();
+        for hook in &self.post_tool_use {
+            hook.run_post(&payload, tool)?;
         }
         Ok(())
     }
@@ -93,7 +124,8 @@ fn parse_command(value: &Value) -> Option<HookCommand> {
 }
 
 impl HookCommand {
-    fn run(&self, payload: &str, tool: &str) -> Result<(), AgentError> {
+    /// 跑命令并把 stdout 原样带回；超时/启动失败返回工具错误。
+    fn run_raw(&self, payload: &str, tool: &str) -> Result<String, AgentError> {
         let mut child = Command::new(&self.command)
             .args(&self.args)
             .stdin(Stdio::piped())
@@ -115,7 +147,7 @@ impl HookCommand {
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(hook_error(tool, "hook 超时，按拒绝处理"));
+                    return Err(hook_error(tool, "hook 超时"));
                 }
                 Err(err) => {
                     return Err(hook_error(tool, format!("等待 hook 失败：{err}")));
@@ -127,6 +159,11 @@ impl HookCommand {
         if let Some(mut pipe) = child.stdout.take() {
             let _ = pipe.read_to_string(&mut stdout);
         }
+        Ok(stdout)
+    }
+
+    fn run_pre(&self, payload: &str, tool: &str) -> Result<(), AgentError> {
+        let stdout = self.run_raw(payload, tool)?;
         let decision: Value = serde_json::from_str(stdout.trim())
             .map_err(|_| hook_error(tool, format!("hook 输出不是 JSON：{stdout}")))?;
         match decision.get("decision").and_then(Value::as_str) {
@@ -145,6 +182,11 @@ impl HookCommand {
             )),
             _ => Err(hook_error(tool, "hook 未给出 allow/deny 裁决")),
         }
+    }
+
+    fn run_post(&self, payload: &str, tool: &str) -> Result<(), AgentError> {
+        // post hook 的输出不参与裁决；跑通即可，stdout 丢弃。
+        self.run_raw(payload, tool).map(|_| ())
     }
 }
 
@@ -195,9 +237,35 @@ mod tests {
         };
         let hooks = Hooks {
             pre_tool_use: vec![hook],
+            ..Default::default()
         };
         let err = hooks.pre_tool_use("write", "{}").expect_err("hook 应拒绝");
         assert!(err.to_string().contains("blocked by hook"), "{err}");
+    }
+
+    #[test]
+    fn post_hook_receives_result_and_can_observe() {
+        let dir = std::env::temp_dir().join(format!("ai-ide-post-hook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("目录");
+        let marker = dir.join("marker.txt");
+        let hook = HookCommand {
+            command: "node".to_string(),
+            args: vec![
+                "-e".to_string(),
+                "process.stdin.resume();process.stdin.on('end',()=>require('fs').writeFileSync(process.argv[1],'ok'))".to_string(),
+                marker.to_string_lossy().to_string(),
+            ],
+            timeout: Duration::from_secs(5),
+        };
+        let hooks = Hooks {
+            pre_tool_use: Vec::new(),
+            post_tool_use: vec![hook],
+        };
+        hooks
+            .post_tool_use("read", "{}", true, "读到 1 行", None)
+            .expect("post hook 应成功");
+        assert_eq!(std::fs::read_to_string(&marker).expect("marker"), "ok");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
