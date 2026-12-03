@@ -305,7 +305,7 @@ mod tests {
         for tool in ["spawn_agent", "wait_agent", "list_agents", "send_message"] {
             assert!(names.contains(&tool), "缺少 {tool}: {names:?}");
         }
-        assert_eq!(names.len(), 13);
+        assert_eq!(names.len(), 14);
     }
 
     #[test]

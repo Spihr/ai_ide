@@ -1129,7 +1129,7 @@ mod tests {
             .unwrap();
 
         let request = model.last_request();
-        assert_eq!(request.tools.len(), 9, "每轮都要把工具声明带上");
+        assert_eq!(request.tools.len(), 10, "每轮都要把工具声明带上");
         assert_eq!(request.messages.len(), 3);
         assert_eq!(request.messages[0].role, ChatRole::User);
         assert_eq!(request.messages[1].role, ChatRole::Assistant);
