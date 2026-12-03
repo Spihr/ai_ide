@@ -43,10 +43,11 @@ use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
 use ai_ide_protocol::dto::{
     AgentApprovalRequiredEvent, AgentDecideParams, AgentDecideResult, AgentFinishedEvent,
-    AgentListParams, AgentListResult, AgentMode, AgentPermissionOverride, AgentRunStatus,
-    AgentRunView, AgentStartParams, AgentStartResult, AgentStartedEvent, AgentStopParams,
-    AgentStopResult, ApprovalDecision, ApprovalRisk, ChatContext, ChatMessage, ChatParams,
-    ChatRole, ChatToolCall, ModelRef, ToolChoice,
+    AgentGetParams, AgentGetResult, AgentListParams, AgentListResult, AgentMessageEvent, AgentMode,
+    AgentPermissionOverride, AgentRunStatus, AgentRunView, AgentSendParams, AgentSendResult,
+    AgentStartParams, AgentStartResult, AgentStartedEvent, AgentStopParams, AgentStopResult,
+    ApprovalDecision, ApprovalRisk, ChatContext, ChatMessage, ChatParams, ChatRole, ChatToolCall,
+    ModelRef, ToolChoice,
 };
 use ai_ide_protocol::{methods, ErrorCode, ErrorObject, Request};
 use ai_ide_store::{
@@ -106,6 +107,8 @@ pub struct AgentHub {
     results_cv: Condvar,
     /// 每个 run 的待注入消息；与 `RunEntry.inbox` 是同一份队列。
     inboxes: Mutex<HashMap<String, Arc<Mutex<Vec<String>>>>>,
+    /// 每个 run 的 `agent.message` 序号（单调递增）。
+    message_seq: Mutex<HashMap<String, u64>>,
 }
 
 /// 一次在途运行的句柄。
@@ -286,6 +289,17 @@ impl AgentHub {
             return true;
         }
         false
+    }
+
+    /// 取下一条 `agent.message` 序号。
+    pub(crate) fn next_message_seq(&self, run_id: &str) -> u64 {
+        let mut seqs = self
+            .message_seq
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        let seq = seqs.entry(run_id.to_string()).or_insert(0);
+        *seq += 1;
+        *seq
     }
 
     /// 子 run 收尾：先写结果再通知等待者，避免「通知到了、结果还没写」。
@@ -991,6 +1005,98 @@ pub async fn list(peer: &Peer, state: &AppState, req: &Request) {
             peer.respond_error(&req.id, &error).await;
         }
     }
+}
+
+/// `agent.get`：运行详情 + 直接子 run（P1-06）。
+pub async fn get(peer: &Peer, state: &AppState, req: &Request) {
+    let params: AgentGetParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let Some(store) = state.store() else {
+        let err = ErrorObject::new(ErrorCode::STORE_UNAVAILABLE, "会话库未就绪，无法读取运行");
+        return peer.respond_error(&req.id, &err).await;
+    };
+    let run = match store.get_agent_run(&params.run_id).await {
+        Ok(Some(run)) => run,
+        Ok(None) => {
+            let err = ErrorObject::new(
+                ErrorCode::AGENT_RUN_NOT_FOUND,
+                format!("运行不存在：{}", params.run_id),
+            );
+            return peer.respond_error(&req.id, &err).await;
+        }
+        Err(err) => {
+            let error = ErrorObject::new(ErrorCode::STORE_ERROR, format!("读取运行失败：{err}"));
+            return peer.respond_error(&req.id, &error).await;
+        }
+    };
+    let children = match store
+        .list_agent_runs(Some(&run.session_id), None, Some(200))
+        .await
+    {
+        Ok(runs) => runs
+            .iter()
+            .filter(|child| child.parent_run_id.as_deref() == Some(run.id.as_str()))
+            .map(to_run_view)
+            .collect(),
+        Err(err) => {
+            let error = ErrorObject::new(ErrorCode::STORE_ERROR, format!("读取子运行失败：{err}"));
+            return peer.respond_error(&req.id, &error).await;
+        }
+    };
+    peer.respond(
+        &req.id,
+        &AgentGetResult {
+            run: to_run_view(&run),
+            children,
+        },
+    )
+    .await;
+}
+
+/// `agent.send`：给在途运行投递一条消息（P1-06）。
+pub async fn send(peer: &Peer, state: &AppState, req: &Request) {
+    let params: AgentSendParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    if params.text.trim().is_empty() {
+        let err = ErrorObject::invalid_params("消息正文不能为空");
+        return peer.respond_error(&req.id, &err).await;
+    }
+    if params.text.len() > 4096 {
+        let err = ErrorObject::invalid_params("消息正文超过 4 KiB 上限");
+        return peer.respond_error(&req.id, &err).await;
+    }
+    let hub = state.agent();
+    if !hub.is_live(&params.run_id) {
+        let err = ErrorObject::new(
+            ErrorCode::AGENT_RUN_NOT_FOUND,
+            format!("运行不在途：{}", params.run_id),
+        );
+        return peer.respond_error(&req.id, &err).await;
+    }
+    let seq = hub.next_message_seq(&params.run_id);
+    if !hub.push_message(&params.run_id, &params.text) {
+        let err = ErrorObject::new(
+            ErrorCode::AGENT_RUN_NOT_FOUND,
+            format!("运行不在途：{}", params.run_id),
+        );
+        return peer.respond_error(&req.id, &err).await;
+    }
+    peer.notify(
+        methods::event::AGENT_MESSAGE,
+        &AgentMessageEvent {
+            run_id: params.run_id.clone(),
+            seq,
+            from: "user".to_string(),
+            to: params.run_id.clone(),
+            text: params.text.clone(),
+        },
+    )
+    .await;
+    peer.respond(&req.id, &AgentSendResult { ok: true }).await;
 }
 
 fn to_run_view(run: &ai_ide_store::AgentRun) -> AgentRunView {

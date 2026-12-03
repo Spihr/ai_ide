@@ -308,7 +308,9 @@ describe('checkRendererCall', () => {
   it('白名单保持在最小集', () => {
     expect([...allowedRendererMethods()].sort()).toEqual([
       'agent.decide',
+      'agent.get',
       'agent.list',
+      'agent.send',
       'agent.start',
       'agent.stop',
       'audit.list',

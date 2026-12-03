@@ -73,6 +73,9 @@ const RENDERER_ALLOWED = new Set<string>([
   // M9 P0：运行树只读查询。没有路径写入、没有工具执行，也不改变运行状态；
   // 渲染进程只在启动恢复与团队视图刷新时调用。
   Methods.agent.list,
+  // M9 P1-06：运行详情与消息投递。send 只写内存队列，不直接落盘/执行工具。
+  Methods.agent.get,
+  Methods.agent.send,
 
   // M5：会话与审计。九条 `session.*` 全部是「用户显式动作」的直接后果：
   // 新建 / 切换 / 改名 / 删除 / 导出 / 从某条消息分叉，以及对话面板发消息时

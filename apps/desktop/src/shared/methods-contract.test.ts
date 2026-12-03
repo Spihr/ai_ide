@@ -63,6 +63,8 @@ describe('协议常量', () => {
       agentStop: Methods.agent.stop,
       agentDecide: Methods.agent.decide,
       agentList: Methods.agent.list,
+      agentGet: Methods.agent.get,
+      agentSend: Methods.agent.send,
       sessionCreate: Methods.session.create,
       sessionList: Methods.session.list,
       sessionGet: Methods.session.get,
@@ -164,6 +166,8 @@ describe('协议常量', () => {
       agentStop: 'agent.stop',
       agentDecide: 'agent.decide',
       agentList: 'agent.list',
+      agentGet: 'agent.get',
+      agentSend: 'agent.send',
       sessionCreate: 'session.create',
       sessionList: 'session.list',
       sessionGet: 'session.get',
@@ -288,6 +292,8 @@ describe('协议常量', () => {
       'agent.stop',
       'agent.decide',
       'agent.list',
+      'agent.get',
+      'agent.send',
       'session.create',
       'session.list',
       'session.get',
@@ -374,8 +380,8 @@ describe('协议常量', () => {
     // 80 → 89：缺口第二批补 Git 深化（checkout / fetch / pull / push / stash 五项）；
     // 89 → 93：缺口第四、五批补单 hunk 暂存两项与冲突按侧解决两项；
     // 94 → 97：M7 切片三补 MCP 配置面三条（config_get / config_upsert / config_remove）。
-    // 97 → 98：M9 P0 补 agent.list（运行树只读查询）。
-    expect(IMPLEMENTED_METHODS).toHaveLength(98)
+    // 98 → 100：M9 P1-06 补 agent.get / agent.send。
+    expect(IMPLEMENTED_METHODS).toHaveLength(100)
     for (const method of DECLARED_NOT_IMPLEMENTED_METHODS) {
       // 虚报能力会让外壳照单调进一片 -32601，互斥关系必须钉死。
       expect(IMPLEMENTED_METHODS as readonly string[]).not.toContain(method)

@@ -1652,6 +1652,50 @@ pub struct AgentListResult {
     pub runs: Vec<AgentRunView>,
 }
 
+/// `agent.get` 参数（P1-06）。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentGetParams {
+    pub run_id: String,
+}
+
+/// `agent.get` 结果：运行详情 + 直接子 run。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentGetResult {
+    pub run: AgentRunView,
+    pub children: Vec<AgentRunView>,
+}
+
+/// `agent.send` 参数：给在途 run 追加一条消息。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentSendParams {
+    pub run_id: String,
+    /// 最多 4 KiB；内核会在下一轮模型调用前注入。
+    pub text: String,
+}
+
+/// `agent.send` 结果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentSendResult {
+    pub ok: bool,
+}
+
+/// `agent.message` 事件：一条被投递给运行的消息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentMessageEvent {
+    pub run_id: String,
+    pub seq: u64,
+    /// `user` / 父 run id。
+    pub from: String,
+    /// 目标 run id。
+    pub to: String,
+    pub text: String,
+}
+
 /// `agent.started` 事件载荷：运行已受理。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]

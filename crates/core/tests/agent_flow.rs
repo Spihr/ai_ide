@@ -189,6 +189,24 @@ fn agent_start_binds_session_persists_messages_and_lists_runs() {
     );
     assert_eq!(runs["runs"].as_array().expect("runs").len(), 2);
 
+    // M9 P1-06：运行详情 + 子 run 列表；未知 run 回 4102。
+    let got = core.ok("agent.get", json!({ "run_id": first_run }));
+    assert_eq!(got["run"]["run_id"], json!(first_run));
+    assert_eq!(got["run"]["status"], json!("failed"));
+    assert_eq!(got["children"].as_array().expect("children").len(), 0);
+    assert_eq!(
+        core.error_code("agent.get", json!({ "run_id": "missing-run" })),
+        4102
+    );
+    // 已结束的 run 不再收消息。
+    assert_eq!(
+        core.error_code(
+            "agent.send",
+            json!({ "run_id": first_run, "text": "还在吗" })
+        ),
+        4102
+    );
+
     let messages = core.ok("session.messages", json!({ "session_id": session_id }));
     let messages = messages["messages"].as_array().expect("messages");
     assert_eq!(messages.len(), 2, "两轮用户目标都应落库");

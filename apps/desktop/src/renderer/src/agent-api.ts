@@ -11,8 +11,12 @@ import {
   Methods,
   type AgentDecideParams,
   type AgentDecideResult,
+  type AgentGetParams,
+  type AgentGetResult,
   type AgentListParams,
   type AgentListResult,
+  type AgentSendParams,
+  type AgentSendResult,
   type AgentStartParams,
   type AgentStartResult,
   type AgentStopParams,
@@ -38,5 +42,16 @@ export const agentApi = {
 
   /** 运行树只读查询（M9 P0）：启动恢复与团队视图刷新用。 */
   list: (params: AgentListParams): Promise<AgentListResult> =>
-    request<AgentListResult>(Methods.agent.list, params)
+    request<AgentListResult>(Methods.agent.list, params),
+
+  /** 运行详情 + 直接子 run（M9 P1-06）。 */
+  get: (runId: string): Promise<AgentGetResult> =>
+    request<AgentGetResult>(Methods.agent.get, { run_id: runId } satisfies AgentGetParams),
+
+  /** 给在途运行追加一条消息（M9 P1-06），下一轮边界注入。 */
+  send: (runId: string, text: string): Promise<AgentSendResult> =>
+    request<AgentSendResult>(Methods.agent.send, {
+      run_id: runId,
+      text
+    } satisfies AgentSendParams)
 }

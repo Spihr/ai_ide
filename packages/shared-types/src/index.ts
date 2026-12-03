@@ -183,6 +183,11 @@ export type { AgentArtifact } from "./generated/AgentArtifact";
 export type { AgentRunView } from "./generated/AgentRunView";
 export type { AgentListParams } from "./generated/AgentListParams";
 export type { AgentListResult } from "./generated/AgentListResult";
+export type { AgentGetParams } from "./generated/AgentGetParams";
+export type { AgentGetResult } from "./generated/AgentGetResult";
+export type { AgentSendParams } from "./generated/AgentSendParams";
+export type { AgentSendResult } from "./generated/AgentSendResult";
+export type { AgentMessageEvent } from "./generated/AgentMessageEvent";
 export type { AgentStartedEvent } from "./generated/AgentStartedEvent";
 export type { AgentStepPhase } from "./generated/AgentStepPhase";
 export type { AgentStepEvent } from "./generated/AgentStepEvent";
@@ -523,6 +528,8 @@ export const Methods = {
     stop: "agent.stop",
     decide: "agent.decide",
     list: "agent.list",
+    get: "agent.get",
+    send: "agent.send",
   },
   session: {
     create: "session.create",
@@ -632,6 +639,7 @@ export const Methods = {
     agentStep: "agent.step",
     agentToolCall: "agent.tool_call",
     agentToolResult: "agent.tool_result",
+    agentMessage: "agent.message",
     terminalData: "terminal.data",
     terminalExit: "terminal.exit",
     // 诊断是**推送**而非拉取：打开文件后语言服务器随时可能重算，外壳不能靠轮询
@@ -674,7 +682,7 @@ export const Methods = {
  * `git.stash_apply` / `git.stash_drop`），此时 89 项；再经缺口第四 / 第五批
  * （单 hunk 暂存两项、冲突按侧解决两项、`plugin.load` 批量一项）与缺口第六批
  * （`session.search_messages`）补至 94 项，再由 M7 切片三的 `mcp.config_*` 三条补至
- * **97 项**，M9 P0 的 `agent.list` 补至 **98 项**，
+ * **97 项**，M9 P0 的 `agent.list` 补至 **98 项**，M9 P1-06 的 `agent.get/send` 补至 **100 项**，
  * 与 Rust `methods::IMPLEMENTED` 逐项对齐。
  */
 export const IMPLEMENTED_METHODS = [
@@ -711,6 +719,8 @@ export const IMPLEMENTED_METHODS = [
   Methods.agent.stop,
   Methods.agent.decide,
   Methods.agent.list,
+  Methods.agent.get,
+  Methods.agent.send,
   Methods.session.create,
   Methods.session.list,
   Methods.session.get,
