@@ -504,6 +504,15 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         .profile_id
         .clone()
         .unwrap_or_else(|| "lead".to_string());
+    // P1-01：profile 必须是内置预设之一；未知 id 当场回 4101，而不是先跑一轮
+    // 再以一个含糊的失败收尾。预设本身决定提示/工具/权限，P1-03 接进执行路径。
+    if ai_ide_agent::profile::profile(&profile_id).is_none() {
+        let err = ErrorObject::new(
+            ai_ide_protocol::error::ErrorCode::AGENT_PROFILE_UNKNOWN,
+            format!("未知的 Agent 预设：{profile_id}"),
+        );
+        return peer.respond_error(&req.id, &err).await;
+    }
     let agent_id = profile_id.clone();
     let store = state.store().cloned();
     let session_id = match prepare_session(&store, &params, workspace.as_deref()).await {

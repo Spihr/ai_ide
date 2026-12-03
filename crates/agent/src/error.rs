@@ -34,6 +34,10 @@ pub enum AgentError {
     #[error("未注册的工具：{0}")]
     UnknownTool(String),
 
+    /// 模型请求了当前 Agent 预设裁掉的工具（回灌，4106）。
+    #[error("工具被当前 Agent 预设过滤：{tool}（{reason}）")]
+    ToolFiltered { tool: String, reason: String },
+
     /// 工具参数不合法（回灌）。
     #[error("工具参数不合法（{tool}）：{reason}")]
     BadArgs { tool: String, reason: String },
@@ -85,6 +89,7 @@ impl AgentError {
             Self::Workspace(err) => err.code(),
             Self::Index(err) => err.code(),
             Self::UnknownTool(_) | Self::BadArgs { .. } => ErrorCode::INVALID_PARAMS,
+            Self::ToolFiltered { .. } => ErrorCode::AGENT_TOOL_FILTERED,
             Self::ToolFailed { .. } => ErrorCode::INTERNAL_ERROR,
             Self::Conflict { .. } => ErrorCode::DIFF_APPLY_CONFLICT,
             Self::CommandDenied { .. } => ErrorCode::TOOL_NOT_ALLOWED,
@@ -139,6 +144,12 @@ mod tests {
             AgentError::UnknownTool("nope".into()).code(),
             ErrorCode::INVALID_PARAMS
         );
+        let filtered = AgentError::ToolFiltered {
+            tool: "write".into(),
+            reason: "只读预设".into(),
+        };
+        assert!(!filtered.is_fatal());
+        assert_eq!(filtered.code(), ErrorCode::AGENT_TOOL_FILTERED);
 
         let failed = AgentError::ToolFailed {
             tool: "edit".into(),

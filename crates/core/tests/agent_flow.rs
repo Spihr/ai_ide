@@ -80,6 +80,19 @@ fn agent_start_binds_session_persists_messages_and_lists_runs() {
         json!({ "path": workspace.display().to_string() }),
     );
 
+    let unknown = core.error_code(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "不存在的预设",
+            "mode": "agent",
+            "context_refs": [],
+            "profile_id": "nope",
+        }),
+    );
+    assert_eq!(unknown, 4101, "未知 profile 应回 4101");
+
     let first = start_agent(&mut core, &provider_id, None, "先看 README");
     let first_run = first["run_id"].as_str().expect("run_id").to_string();
     let session_id = first["session_id"]

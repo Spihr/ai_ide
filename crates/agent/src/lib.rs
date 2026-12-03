@@ -57,6 +57,7 @@ pub mod error;
 pub mod event;
 pub mod message;
 pub mod permission;
+pub mod profile;
 pub mod registry;
 pub mod runner;
 pub mod tools;
@@ -70,6 +71,7 @@ pub use permission::{
     ApprovalReply, ApprovalRequest, Decider, Grant, PermissionGate, Ruling, ToolCall,
     DEFAULT_APPROVAL_TIMEOUT,
 };
+pub use profile::{AgentProfile, ContextPolicy, PermissionMode, ToolFilter};
 pub use registry::{Tool, ToolContext, ToolOutcome, ToolRegistry};
 pub use runner::{
     AgentLoop, ModelTurn, RunLimits, RunOutcome, StopReason, TurnReply, TurnRequest, WriteHook,

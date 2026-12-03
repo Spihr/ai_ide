@@ -6,10 +6,12 @@
 
 use crate::error::AgentError;
 use crate::message;
+use crate::profile::ToolFilter;
 use crate::tools;
 use ai_ide_protocol::dto::{ChatMessage, ToolSpec};
 use ai_ide_workspace::{PathGuard, Workspace};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
 /// 工具执行时可访问的工作区上下文。
@@ -101,6 +103,11 @@ pub trait Tool: Send + Sync {
 /// 工具注册表。
 pub struct ToolRegistry {
     tools: Vec<Box<dyn Tool>>,
+    /// 被 `ToolFilter` 裁掉的工具名 → 人话原因。
+    ///
+    /// 保留它是为了把「模型硬要调一个当前 profile 没有的工具」与「模型把名字拼错」
+    /// 分开：前者回 4106（可回灌，模型会换合法工具），后者才是 `-32602`。
+    blocked: HashMap<String, String>,
 }
 
 impl ToolRegistry {
@@ -121,7 +128,39 @@ impl ToolRegistry {
                 Box::new(tools::run_command::RunCommandTool),
                 Box::new(tools::apply_diff::ApplyDiffTool),
             ],
+            blocked: HashMap::new(),
         }
+    }
+
+    /// 按 profile 的工具白名单裁剪（消费 self，避免 trait object 克隆）。
+    ///
+    /// `allow = None` 的全量过滤器不丢工具；`deny` 优先。被裁掉的名字连同原因
+    /// 记进 `blocked`，`dispatch` 命中时回 4106，而不是含糊的「未知工具」。
+    #[must_use]
+    pub fn filtered(self, filter: &ToolFilter) -> Self {
+        let mut kept = Vec::new();
+        let mut blocked = HashMap::new();
+        for tool in self.tools {
+            let name = tool.name().to_string();
+            if filter.allows(&name) {
+                kept.push(tool);
+            } else {
+                blocked.insert(
+                    name.clone(),
+                    format!("工具 `{name}` 不被当前 Agent 预设允许"),
+                );
+            }
+        }
+        blocked.extend(self.blocked);
+        Self {
+            tools: kept,
+            blocked,
+        }
+    }
+
+    /// 某个工具被裁掉的原因（未被裁则 `None`）。
+    pub fn blocked_reason(&self, name: &str) -> Option<&str> {
+        self.blocked.get(name).map(String::as_str)
     }
 
     /// 追加一个工具（后续切片与测试用）。
@@ -181,7 +220,13 @@ impl ToolRegistry {
     ) -> Result<ToolOutcome, AgentError> {
         let tool = self
             .get(name)
-            .ok_or_else(|| AgentError::UnknownTool(name.to_string()))?;
+            .ok_or_else(|| match self.blocked_reason(name) {
+                Some(reason) => AgentError::ToolFiltered {
+                    tool: name.to_string(),
+                    reason: reason.to_string(),
+                },
+                None => AgentError::UnknownTool(name.to_string()),
+            })?;
         let args = parse_arguments(name, arguments)?;
         tool.call(ctx, &args)
     }
@@ -331,5 +376,36 @@ mod tests {
         assert!(registry.get("nope").is_none());
         assert_eq!(registry.len(), 8);
         assert!(!registry.is_empty());
+    }
+
+    #[test]
+    fn filtering_drops_write_tools_and_reports_4106() {
+        let sandbox = Sandbox::new("registry-filter");
+        let explore = crate::profile::profile("explore").expect("explore");
+        let registry = ToolRegistry::core().filtered(&explore.tool_filter);
+
+        let names = registry.names();
+        for denied in ["write", "edit", "create", "apply_diff", "run_command"] {
+            assert!(!names.contains(&denied), "{denied} 不应出现在只读注册表");
+        }
+        assert_eq!(names, vec!["read", "list", "grep"]);
+        assert!(registry.blocked_reason("write").is_some());
+
+        let err = registry
+            .dispatch(&sandbox.ctx(), "write", r#"{"path":"a.txt","content":"x"}"#)
+            .unwrap_err();
+        assert!(matches!(err, AgentError::ToolFiltered { .. }));
+        assert_eq!(err.code(), ai_ide_protocol::ErrorCode::AGENT_TOOL_FILTERED);
+        assert!(!err.is_fatal(), "被过滤的工具应回灌，让模型换合法工具");
+    }
+
+    #[test]
+    fn filtered_unknown_names_stay_unknown() {
+        let sandbox = Sandbox::new("registry-filter-unknown");
+        let registry = ToolRegistry::core().filtered(&crate::profile::ToolFilter::only(&["read"]));
+        let err = registry
+            .dispatch(&sandbox.ctx(), "no_such_tool", "{}")
+            .unwrap_err();
+        assert!(matches!(err, AgentError::UnknownTool(_)));
     }
 }
