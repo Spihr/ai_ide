@@ -35,9 +35,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ai_ide_agent::{
-    AgentError, AgentLoop, ApprovalReply, ApprovalRequest, Decider, ModelTurn, PermissionGate,
-    RunLimits, RunOutcome, StopReason, ToolContext, ToolRegistry, TurnReply, TurnRequest,
-    DEFAULT_MAX_ROUNDS, DEFAULT_MAX_STEPS,
+    AgentError, AgentLoop, AgentProfile, ApprovalReply, ApprovalRequest, Decider, ModelTurn,
+    PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason, ToolContext, ToolRegistry,
+    TurnReply, TurnRequest,
 };
 use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
@@ -80,19 +80,8 @@ pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// 有它，用户按「停止」之后不必再等满超时才收手。
 const CANCEL_POLL: Duration = Duration::from_millis(200);
 
-/// Agent 运行的系统提示。
-///
-/// 只讲两件事：身份与工具的用法边界。安全红线不写在这里——它们是闸门与 `PathGuard`
-/// 的硬约束，靠提示词「请求」模型守规矩是不算数的。
-const SYSTEM_PROMPT: &str = "\
-你是 AI IDE 内嵌的编码助手。你可以调用工具读取、检索与修改用户工作区里的文件。
-
-工作方式：
-- 先自己动手查证再回答，不要凭猜测描述文件内容；需要看文件就用 read / grep / list。
-- 改动用 edit（精确替换）或 write（整文件覆盖）或 create（新建），不要臆造已存在的内容。
-- 每次工具调用只做一件事，拿到结果后再决定下一步。
-- 收工前用一两句话说明你改了什么、为什么；无法完成时如实说明卡在哪。\
-";
+// 系统提示词在 `crates/agent/src/profile.rs` 的预设里；P1-03 起 `agent.start`
+// 直接取 `profile.system_prompt`，不再在 core 维护第二份。
 
 // ---------------------------------------------------------------------------
 // 在途运行登记表
@@ -505,15 +494,39 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         .clone()
         .unwrap_or_else(|| "lead".to_string());
     // P1-01：profile 必须是内置预设之一；未知 id 当场回 4101，而不是先跑一轮
-    // 再以一个含糊的失败收尾。预设本身决定提示/工具/权限，P1-03 接进执行路径。
-    if ai_ide_agent::profile::profile(&profile_id).is_none() {
-        let err = ErrorObject::new(
-            ai_ide_protocol::error::ErrorCode::AGENT_PROFILE_UNKNOWN,
-            format!("未知的 Agent 预设：{profile_id}"),
-        );
-        return peer.respond_error(&req.id, &err).await;
-    }
+    // 再以一个含糊的失败收尾。预设本身决定提示/工具/权限/上限（P1-03 接执行路径）。
+    let profile = match ai_ide_agent::profile::profile(&profile_id) {
+        Some(profile) => profile,
+        None => {
+            let err = ErrorObject::new(
+                ai_ide_protocol::error::ErrorCode::AGENT_PROFILE_UNKNOWN,
+                format!("未知的 Agent 预设：{profile_id}"),
+            );
+            return peer.respond_error(&req.id, &err).await;
+        }
+    };
     let agent_id = profile_id.clone();
+
+    // P1-03：profile 可以覆盖模型；覆盖后要按新的 provider_id 重新取一次，
+    // 否则会把模型名发给错误的网关。
+    let model_ref = profile
+        .model
+        .clone()
+        .unwrap_or_else(|| params.model_ref.clone());
+    let provider = if model_ref.provider_id == params.model_ref.provider_id {
+        provider
+    } else {
+        match state.llm().registry().get(&model_ref.provider_id) {
+            Some(provider) => provider,
+            None => {
+                let err = AgentError::Model(format!(
+                    "Provider 未配置或未启用：{}",
+                    model_ref.provider_id
+                ));
+                return peer.respond_error(&req.id, &err.to_error_object()).await;
+            }
+        }
+    };
     let store = state.store().cloned();
     let session_id = match prepare_session(&store, &params, workspace.as_deref()).await {
         Ok(id) => id,
@@ -555,7 +568,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
     //    「用户说了但 Agent 没跑」的重复消息。
     let mut messages = vec![ChatMessage {
         role: ChatRole::System,
-        content: SYSTEM_PROMPT.to_string(),
+        content: profile.system_prompt.clone(),
         attachments: Vec::new(),
         tool_calls: Vec::new(),
         tool_call_id: None,
@@ -570,7 +583,15 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         });
     }
     if let (Some(store), Some(session)) = (&store, &session_id) {
-        match load_history(store, session, params.history_limit.unwrap_or(40)).await {
+        match load_history(
+            store,
+            session,
+            params
+                .history_limit
+                .unwrap_or(profile.context.history_messages as u32),
+        )
+        .await
+        {
             Ok(history) => messages.extend(history),
             Err(err) => {
                 return peer.respond_error(&req.id, &store_error_object(err)).await;
@@ -670,13 +691,14 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         run_id: run_id.clone(),
         agent_id,
         profile_id,
-        model_ref: params.model_ref.clone(),
+        model_ref: model_ref.clone(),
         mode: params.mode,
         session_id,
         limits: RunLimits::new(
-            DEFAULT_MAX_ROUNDS,
-            params.max_steps.unwrap_or(DEFAULT_MAX_STEPS),
+            profile.limits.max_rounds,
+            params.max_steps.unwrap_or(profile.limits.max_steps),
         ),
+        profile,
         override_rules: params.permissions_override.clone().unwrap_or_default(),
         steps,
         cancelled,
@@ -862,6 +884,8 @@ struct RunCtx {
     run_id: String,
     agent_id: String,
     profile_id: String,
+    /// 本次运行的预设：提示词已用于首轮，工具裁剪 / 权限 / 上限在这里取。
+    profile: AgentProfile,
     model_ref: ModelRef,
     mode: AgentMode,
     /// 原样回落：M4 还没有会话持久化，留作下一片切片的入口。
@@ -994,6 +1018,18 @@ async fn run_loop(
     // Server / 刚装载的插件就得等下次重启才生效。
     let registry = crate::mcp_tools::inject(ToolRegistry::core(), ctx.mcp.as_ref());
     let registry = crate::plugin_tools::inject(registry, Some(&ctx.plugins));
+    // P1-02/03：按预设裁剪**注入之后**的完整注册表，MCP / 插件工具名也能被通配
+    // 规则命中；被裁工具进 4106 通道，模型不会反复猜一个它根本没有的名字。
+    let registry = registry.filtered(&ctx.profile.tool_filter);
+    // P1-03：写审批开关。预设 `AcceptEdits` 或 `setting` 的 `auto` 都让写类免问；
+    // 设置按工作区记忆，默认仍是 ADR-04 的逐次 `Ask`。
+    let mut accept_edits = ctx.profile.permission == PermissionMode::AcceptEdits;
+    if let Some(store) = &ctx.store {
+        let key = format!("agent.write_approval:{}", workspace.root.to_string_lossy());
+        if let Ok(Some(value)) = store.get_setting(&key).await {
+            accept_edits = value == "auto";
+        }
+    }
     let gate = PermissionGate::with_decider(PeerDecider {
         peer: Arc::clone(&ctx.peer),
         hub: Arc::clone(&ctx.hub),
@@ -1003,6 +1039,7 @@ async fn run_loop(
         seq: AtomicU64::new(1),
     })
     .with_extra_read_tools(crate::plugin_tools::read_tool_names(&ctx.plugins))
+    .with_accept_edits(accept_edits)
     .with_timeout(APPROVAL_TIMEOUT);
 
     // 免问规则落盘（M5 切片六）：`allow_always` 在闸门里命中时就记进库，重启后

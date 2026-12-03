@@ -355,6 +355,9 @@ pub struct PermissionGate {
     /// 与 [`READ_TOOLS`] 分开：那张表是编译期常量，这张表按每次运行的装载状态变化。
     /// 只装只读工具——写工具漏进这里，就等于给了它一条绕开审批的写盘路。
     extra_read: Mutex<HashSet<String>>,
+    /// `AcceptEdits`：写类工具也按「只读路径校验」放行，不再逐次询问。
+    /// 路径闸门一步不省——越界写仍然拒绝。
+    accept_edits: bool,
 }
 
 impl PermissionGate {
@@ -366,7 +369,17 @@ impl PermissionGate {
             always: Mutex::new(HashSet::new()),
             recorder: None,
             extra_read: Mutex::new(HashSet::new()),
+            accept_edits: false,
         }
+    }
+
+    /// 写类工具是否免问（`AcceptEdits` / `setting` 的 `auto`）。
+    ///
+    /// 只影响「工作区内的写」；越界与敏感路径仍由 [`ruling_for_path`] 的路径校验拒绝。
+    #[must_use]
+    pub fn with_accept_edits(mut self, accept: bool) -> Self {
+        self.accept_edits = accept;
+        self
     }
 
     /// 注入裁决者。
@@ -463,6 +476,11 @@ impl PermissionGate {
             return ruling_for_path(ctx, call, false);
         }
         if WRITE_TOOLS.contains(&tool) {
+            // AcceptEdits / 写审批开关 = auto：仍走路径校验的「只读」分支，
+            // 也就是「工作区内放行、越界拒绝」，不能跳过 PathGuard。
+            if self.accept_edits {
+                return ruling_for_path(ctx, call, false);
+            }
             return ruling_for_path(ctx, call, true);
         }
         // 没登记过的工具不擅自放行：策略表里没有它，就让上层决定。
@@ -851,6 +869,22 @@ mod tests {
         assert!(matches!(
             gate.ruling(&ctx, &ToolCall::new("list")),
             Ruling::Allow
+        ));
+    }
+
+    #[test]
+    fn accept_edits_still_enforces_the_path_guard() {
+        let sandbox = Sandbox::new("perm-accept-edits");
+        let ctx = sandbox.ctx();
+        let gate = PermissionGate::new().with_accept_edits(true);
+
+        assert!(matches!(
+            gate.ruling(&ctx, &ToolCall::new("write").path("src/a.rs")),
+            Ruling::Allow
+        ));
+        assert!(matches!(
+            gate.ruling(&ctx, &ToolCall::new("edit").path("../outside.rs")),
+            Ruling::Deny(_)
         ));
     }
 

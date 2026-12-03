@@ -383,7 +383,22 @@ impl<'a> AgentLoop<'a> {
 
                 if self.registry.get(&call.name).is_none() {
                     // 未注册的工具不算一步：它不是「模型用错了参数」，而是「根本不该被调用」。
-                    let reason = format!("工具 `{}` 未注册；本切片可用：{available}", call.name);
+                    // P1-02：被 profile 裁掉的工具与拼错的名字要分开——前者回 4106
+                    // （可回灌，模型会换合法工具），后者仍是「未注册」。
+                    let blocked = self.registry.blocked_reason(&call.name);
+                    let (reason, code) = match blocked {
+                        Some(reason) => (
+                            format!(
+                                "工具 `{}` 被当前 Agent 预设过滤：{reason}；本切片可用：{available}",
+                                call.name
+                            ),
+                            Some(4106),
+                        ),
+                        None => (
+                            format!("工具 `{}` 未注册；本切片可用：{available}", call.name),
+                            None,
+                        ),
+                    };
                     state.assistant_errors.push(reason.clone());
                     if let Some(events) = self.events {
                         events.tool_result(
@@ -392,7 +407,7 @@ impl<'a> AgentLoop<'a> {
                             false,
                             &reason,
                             started.elapsed(),
-                            None,
+                            code,
                         );
                     }
                     results.push(message::tool_error_message(&call.id, &call.name, &reason));

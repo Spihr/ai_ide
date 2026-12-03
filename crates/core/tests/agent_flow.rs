@@ -63,6 +63,25 @@ fn start_agent(core: &mut Core, provider_id: &str, session_id: Option<&str>, goa
     )
 }
 
+fn start_agent_with_profile(
+    core: &mut Core,
+    provider_id: &str,
+    profile_id: &str,
+    goal: &str,
+) -> Value {
+    core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": goal,
+            "mode": "agent",
+            "context_refs": [],
+            "profile_id": profile_id,
+        }),
+    )
+}
+
 fn wait_finished(core: &mut Core) -> Value {
     let event = core.wait_notification("agent.finished");
     event["params"].clone()
@@ -464,6 +483,62 @@ fn agent_write_requires_approval_and_carries_full_args() {
     assert_eq!(
         std::fs::read_to_string(workspace.join("out.txt")).expect("写入的文件应存在"),
         "hello from approval\n"
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// P1-02/03 验收：`explore` 的 schema 里没有写工具；模型硬调 write 回 4106，
+/// 不落盘，且运行能带着这条可回灌错误收尾。
+#[test]
+fn explore_profile_hides_write_and_returns_4106() {
+    let data = TempDataDir::new("agent-explore");
+    let workspace = unique_temp_dir("ai-ide-agent-explore", "ws");
+    let upstream = MockProvider::start_with(
+        "write",
+        json!({
+            "path": "blocked.txt",
+            "content": "should not land\n"
+        }),
+    );
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "只读预设上游");
+
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let _started = start_agent_with_profile(&mut core, &provider_id, "explore", "试着写文件");
+    let finished = wait_finished(&mut core);
+    assert_eq!(finished["status"], json!("completed"));
+
+    // 第一次请求的 tools 里不能出现 write。
+    let bodies = upstream.bodies();
+    let first: Value = serde_json::from_str(&bodies[0]).expect("请求体是 JSON");
+    let tool_names: Vec<&str> = first["tools"]
+        .as_array()
+        .expect("tools 是数组")
+        .iter()
+        .filter_map(|tool| tool["function"]["name"].as_str())
+        .collect();
+    assert!(
+        !tool_names.contains(&"write"),
+        "explore 的 schema 不应含 write：{tool_names:?}"
+    );
+    assert!(tool_names.contains(&"read"));
+
+    // 工具结果事件应带 4106，且文件没有落盘。
+    let result = core
+        .events()
+        .iter()
+        .find(|event| event["method"] == json!("agent.tool_result"))
+        .expect("应有 agent.tool_result");
+    assert_eq!(result["params"]["ok"], json!(false));
+    assert_eq!(result["params"]["code"], json!(4106));
+    assert!(
+        !workspace.join("blocked.txt").exists(),
+        "被过滤的写不应落盘"
     );
 
     let _ = std::fs::remove_dir_all(&workspace);
