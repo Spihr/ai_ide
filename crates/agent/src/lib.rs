@@ -55,6 +55,7 @@
 pub mod diff;
 pub mod error;
 pub mod event;
+pub mod hooks;
 pub mod message;
 pub mod orchestrator;
 pub mod permission;
@@ -69,6 +70,7 @@ pub(crate) mod testing;
 
 pub use error::AgentError;
 pub use event::{RunEventSink, StepPhase};
+pub use hooks::Hooks;
 pub use orchestrator::{ChildOutcome, ChildRun, Orchestrator};
 pub use permission::{
     ApprovalReply, ApprovalRequest, Decider, Grant, PermissionGate, Ruling, ToolCall,

@@ -36,6 +36,7 @@
 
 use crate::error::AgentError;
 use crate::event::{RunEventSink, StepPhase};
+use crate::hooks::Hooks;
 use crate::message;
 use crate::permission::{PermissionGate, Ruling, ToolCall};
 use crate::registry::{Tool, ToolContext, ToolOutcome, ToolRegistry};
@@ -204,6 +205,8 @@ pub struct AgentLoop<'a> {
     events: Option<&'a dyn RunEventSink>,
     /// 每轮模型调用前 drain 一次：`send_message` / `agent.send` 在这里变成 user 消息。
     inbox: Option<&'a Mutex<Vec<String>>>,
+    /// 工作区 pre_tool_use hooks（P3 epic）。
+    hooks: Option<&'a Hooks>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -218,7 +221,15 @@ impl<'a> AgentLoop<'a> {
             write_hook: None,
             events: None,
             inbox: None,
+            hooks: None,
         }
+    }
+
+    /// 挂上工作区 hooks（P3 epic）。
+    #[must_use]
+    pub fn with_hooks(mut self, hooks: &'a Hooks) -> Self {
+        self.hooks = Some(hooks);
+        self
     }
 
     /// 挂上「下一轮边界注入」的队列（P1-05 `send_message` / `agent.send`）。
@@ -393,7 +404,8 @@ impl<'a> AgentLoop<'a> {
 
             // P2-02：一批全是只读工具时并行跑（最多 3 个），结果仍按原顺序回填。
             // 只处理「整批都合格」的情况；混入写工具/需要审批/超步数就退回顺序路径。
-            let batch_ok = reply.tool_calls.len() >= 2
+            let batch_ok = self.hooks.is_none()
+                && reply.tool_calls.len() >= 2
                 && state.steps + reply.tool_calls.len() as u32 <= self.limits.max_steps
                 && reply
                     .tool_calls
@@ -607,6 +619,29 @@ impl<'a> AgentLoop<'a> {
                                 }
                             }
                         }
+                    }
+                }
+
+                // P3 epic：工作区 pre_tool_use hook。放在闸门之后、写盘之前：
+                // 被策略拒绝的调用不该再触发 hook；hook 拒绝则工具不执行，错误回灌。
+                if let Some(hooks) = self.hooks {
+                    if let Err(err) = hooks.pre_tool_use(&call.name, &call.arguments) {
+                        let reason = err.to_string();
+                        if let Some(events) = self.events {
+                            events.tool_result(
+                                &call.id,
+                                &call.name,
+                                false,
+                                &reason,
+                                started.elapsed(),
+                                Some(err.code().as_i32()),
+                            );
+                        }
+                        state
+                            .assistant_errors
+                            .push(format!("{}: {reason}", call.name));
+                        results.push(message::tool_error_message(&call.id, &call.name, &reason));
+                        continue;
                     }
                 }
 

@@ -36,7 +36,7 @@ use std::time::Duration;
 
 use ai_ide_agent::{
     orchestrator::ChildRun, AgentError, AgentLoop, AgentProfile, ApprovalReply, ApprovalRequest,
-    Decider, ModelTurn, PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason,
+    Decider, Hooks, ModelTurn, PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason,
     ToolContext, ToolRegistry, TurnReply, TurnRequest,
 };
 use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
@@ -1746,12 +1746,16 @@ async fn run_loop(
     };
     let events = crate::agent_events::RunEvents::new(Arc::clone(&ctx.peer), &ctx.run_id);
     let plan = events.plan_handle();
+    let hooks = Hooks::load(&workspace.root);
     let mut runner = AgentLoop::new(model, &registry)
         .with_gate(&gate)
         .with_limits(ctx.limits)
         .with_progress(&ctx.steps)
         .with_inbox(ctx.inbox.as_ref())
         .with_events(&events);
+    if let Some(hooks) = hooks.as_ref() {
+        runner = runner.with_hooks(hooks);
+    }
     if let Some(recorder) = &recorder {
         runner = runner.with_write_hook(recorder);
     }

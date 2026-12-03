@@ -1,0 +1,211 @@
+//! P3 epic：工作区 hooks（`.aiide/hooks.json`）。
+//!
+//! 第一刀只做 `pre_tool_use`：每次工具执行前把 `{tool,args}` 写成 JSON 交给外部
+//! 命令，命令在 stdout 回 `{"decision":"allow"|"deny","reason":"..."}`。
+//!
+//! 失败语义是**fail closed**：启动失败、超时、没有输出、输出无法解析，都按拒绝
+//! 回灌给模型。hook 是用户加的额外闸门，不能因为它坏了就放行。
+
+use std::io::{Read, Write};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use crate::error::AgentError;
+
+const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const MAX_TIMEOUT_MS: u64 = 60_000;
+
+/// 一条 hook 命令。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HookCommand {
+    pub command: String,
+    pub args: Vec<String>,
+    pub timeout: Duration,
+}
+
+/// 工作区 hooks。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Hooks {
+    pub pre_tool_use: Vec<HookCommand>,
+}
+
+impl Hooks {
+    /// 读取 `.aiide/hooks.json`；文件不存在/无 pre 项返回 `None`。
+    pub fn load(root: &Path) -> Option<Self> {
+        let path = root.join(".aiide").join("hooks.json");
+        let text = std::fs::read_to_string(path).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        let commands = value.get("pre_tool_use")?.as_array()?;
+        let pre_tool_use = commands
+            .iter()
+            .filter_map(parse_command)
+            .collect::<Vec<_>>();
+        if pre_tool_use.is_empty() {
+            return None;
+        }
+        Some(Self { pre_tool_use })
+    }
+
+    /// 是否有任何 hook；runner 用它决定是否禁用只读并行（并行路径不跑 hook）。
+    pub fn is_empty(&self) -> bool {
+        self.pre_tool_use.is_empty()
+    }
+
+    /// 依次跑 pre hooks；任一拒绝/异常都返回错误。
+    pub fn pre_tool_use(&self, tool: &str, args: &str) -> Result<(), AgentError> {
+        let payload = serde_json::json!({ "tool": tool, "args": args }).to_string();
+        for hook in &self.pre_tool_use {
+            hook.run(&payload, tool)?;
+        }
+        Ok(())
+    }
+}
+
+fn parse_command(value: &Value) -> Option<HookCommand> {
+    let command = value.get("command")?.as_str()?.trim();
+    if command.is_empty() {
+        return None;
+    }
+    let args = value
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let timeout_ms = value
+        .get("timeout_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(DEFAULT_TIMEOUT_MS)
+        .clamp(100, MAX_TIMEOUT_MS);
+    Some(HookCommand {
+        command: command.to_string(),
+        args,
+        timeout: Duration::from_millis(timeout_ms),
+    })
+}
+
+impl HookCommand {
+    fn run(&self, payload: &str, tool: &str) -> Result<(), AgentError> {
+        let mut child = Command::new(&self.command)
+            .args(&self.args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| hook_error(tool, format!("启动 hook 失败：{err}")))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(payload.as_bytes());
+        }
+
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            match child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(None) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(hook_error(tool, "hook 超时，按拒绝处理"));
+                }
+                Err(err) => {
+                    return Err(hook_error(tool, format!("等待 hook 失败：{err}")));
+                }
+            }
+        }
+
+        let mut stdout = String::new();
+        if let Some(mut pipe) = child.stdout.take() {
+            let _ = pipe.read_to_string(&mut stdout);
+        }
+        let decision: Value = serde_json::from_str(stdout.trim())
+            .map_err(|_| hook_error(tool, format!("hook 输出不是 JSON：{stdout}")))?;
+        match decision.get("decision").and_then(Value::as_str) {
+            Some("allow") => Ok(()),
+            Some("deny") => Err(hook_error(
+                tool,
+                decision
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("hook 拒绝执行")
+                    .to_string(),
+            )),
+            Some("ask") => Err(hook_error(
+                tool,
+                "hook 要求人工裁决；当前版本没有 hook 审批通道，按拒绝处理",
+            )),
+            _ => Err(hook_error(tool, "hook 未给出 allow/deny 裁决")),
+        }
+    }
+}
+
+fn hook_error(tool: &str, message: impl Into<String>) -> AgentError {
+    AgentError::ToolFailed {
+        tool: format!("hook:{tool}"),
+        message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn workspace(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("ai-ide-hooks-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(root.join(".aiide")).expect("目录");
+        root
+    }
+
+    #[test]
+    fn loads_commands_and_timeout() {
+        let root = workspace("load");
+        std::fs::write(
+            root.join(".aiide/hooks.json"),
+            r#"{"pre_tool_use":[{"command":"node","args":["hook.js"],"timeout_ms":5000}]}"#,
+        )
+        .expect("写 hooks");
+        let hooks = Hooks::load(&root).expect("应加载");
+        assert_eq!(hooks.pre_tool_use.len(), 1);
+        assert_eq!(hooks.pre_tool_use[0].command, "node");
+        assert_eq!(hooks.pre_tool_use[0].args, ["hook.js"]);
+        assert_eq!(hooks.pre_tool_use[0].timeout, Duration::from_millis(5000));
+        assert!(!hooks.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pre_hook_can_deny_and_fails_closed() {
+        let hook = HookCommand {
+            command: "node".to_string(),
+            args: vec![
+                "-e".to_string(),
+                "process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({decision:'deny',reason:'blocked by hook'})))".to_string(),
+            ],
+            timeout: Duration::from_secs(5),
+        };
+        let hooks = Hooks {
+            pre_tool_use: vec![hook],
+        };
+        let err = hooks.pre_tool_use("write", "{}").expect_err("hook 应拒绝");
+        assert!(err.to_string().contains("blocked by hook"), "{err}");
+    }
+
+    #[test]
+    fn missing_or_empty_config_is_none() {
+        let root = workspace("empty");
+        assert!(Hooks::load(&root).is_none());
+        std::fs::write(root.join(".aiide/hooks.json"), r#"{"pre_tool_use":[]}"#).expect("写");
+        assert!(Hooks::load(&root).is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
