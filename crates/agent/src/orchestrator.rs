@@ -16,16 +16,24 @@ pub struct ChildRun {
     pub summary: Option<String>,
 }
 
+/// 子 run 的终态摘要（`wait_agent` 用）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildOutcome {
+    pub run_id: String,
+    pub status: String,
+    pub summary: Option<String>,
+}
+
 /// 编排能力。只有 `AgentProfile::orchestrator == true` 的预设会拿到它。
 pub trait Orchestrator: Send + Sync + std::fmt::Debug {
     /// 派一个子 Agent；立即返回 `run_id`，不等它跑完。
     fn spawn(&self, profile_id: &str, goal: &str) -> Result<String, String>;
 
-    /// 等一个子 run 结束；超时返回 `Ok(None)`，结果只给摘要。
-    fn wait(&self, run_id: &str, timeout_ms: u64) -> Result<Option<String>, String>;
+    /// 等一个子 run 结束；超时返回 `Ok(None)`，结果带终态。
+    fn wait(&self, run_id: &str, timeout_ms: u64) -> Result<Option<ChildOutcome>, String>;
 
     /// 等任一直接子 run 结束（`wait_agent` 未带 run_id 时用）。
-    fn wait_any(&self, timeout_ms: u64) -> Result<Option<String>, String>;
+    fn wait_any(&self, timeout_ms: u64) -> Result<Option<ChildOutcome>, String>;
 
     /// 列出当前父 run 的直接子 run。
     fn list(&self) -> Vec<ChildRun>;

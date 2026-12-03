@@ -6,7 +6,7 @@
 
 use std::fmt;
 
-use ai_ide_agent::orchestrator::{render_children, ChildRun, Orchestrator};
+use ai_ide_agent::orchestrator::{render_children, ChildOutcome, ChildRun, Orchestrator};
 use ai_ide_agent::{AgentError, Tool, ToolContext, ToolOutcome};
 use serde_json::{json, Value};
 
@@ -38,7 +38,7 @@ impl Orchestrator for ChildOrchestrator {
             .map_err(|err| err.to_string())
     }
 
-    fn wait(&self, run_id: &str, timeout_ms: u64) -> Result<Option<String>, String> {
+    fn wait(&self, run_id: &str, timeout_ms: u64) -> Result<Option<ChildOutcome>, String> {
         if run_id == self.context.parent_run_id {
             return Err("wait_agent 不能等待自己".to_string());
         }
@@ -47,16 +47,24 @@ impl Orchestrator for ChildOrchestrator {
         }
         let timeout = std::time::Duration::from_millis(timeout_ms.clamp(100, 300_000));
         let result = self.context.hub.wait_result(run_id, timeout);
-        Ok(result.and_then(|result| result.summary))
+        Ok(result.map(|result| ChildOutcome {
+            run_id: result.run_id,
+            status: result.status,
+            summary: result.summary,
+        }))
     }
 
-    fn wait_any(&self, timeout_ms: u64) -> Result<Option<String>, String> {
+    fn wait_any(&self, timeout_ms: u64) -> Result<Option<ChildOutcome>, String> {
         let timeout = std::time::Duration::from_millis(timeout_ms.clamp(100, 300_000));
         let result = self
             .context
             .hub
             .wait_any_result(&self.context.parent_run_id, timeout);
-        Ok(result.and_then(|result| result.summary))
+        Ok(result.map(|result| ChildOutcome {
+            run_id: result.run_id,
+            status: result.status,
+            summary: result.summary,
+        }))
     }
 
     fn list(&self) -> Vec<ChildRun> {
@@ -164,7 +172,12 @@ impl Tool for WaitAgentTool {
             None => orchestrator.wait_any(timeout),
         };
         match result {
-            Ok(Some(summary)) => Ok(ToolOutcome::new(format!("<child>\n{summary}\n</child>"))),
+            Ok(Some(outcome)) => Ok(ToolOutcome::new(format!(
+                "<child run_id=\"{}\" status=\"{}\">\n{}\n</child>",
+                outcome.run_id,
+                outcome.status,
+                outcome.summary.as_deref().unwrap_or("（无摘要）")
+            ))),
             Ok(None) => Ok(ToolOutcome::new("<child status=\"timeout\"/>")),
             Err(err) => Err(AgentError::ToolFailed {
                 tool: Self::NAME.to_string(),
@@ -241,6 +254,49 @@ pub fn inject(base: ai_ide_agent::ToolRegistry) -> ai_ide_agent::ToolRegistry {
 mod tests {
     use super::*;
     use ai_ide_agent::ToolRegistry;
+
+    #[derive(Debug)]
+    struct FailedOrchestrator;
+
+    impl Orchestrator for FailedOrchestrator {
+        fn spawn(&self, _profile: &str, _goal: &str) -> Result<String, String> {
+            Err("unused".into())
+        }
+        fn wait(&self, run_id: &str, _timeout: u64) -> Result<Option<ChildOutcome>, String> {
+            Ok(Some(ChildOutcome {
+                run_id: run_id.to_string(),
+                status: "failed".to_string(),
+                summary: Some("上游 500".to_string()),
+            }))
+        }
+        fn wait_any(&self, _timeout: u64) -> Result<Option<ChildOutcome>, String> {
+            Ok(None)
+        }
+        fn list(&self) -> Vec<ChildRun> {
+            Vec::new()
+        }
+        fn send(&self, _run_id: &str, _text: &str) -> Result<(), String> {
+            Err("unused".into())
+        }
+    }
+
+    #[test]
+    fn wait_agent_surfaces_failed_child_status() {
+        let dir =
+            std::env::temp_dir().join(format!("ai-ide-failed-child-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        let workspace = ai_ide_workspace::WorkspaceManager::new()
+            .open(dir.to_str().expect("utf8"))
+            .expect("打开工作区");
+        let fake = FailedOrchestrator;
+        let ctx = ToolContext::new(&workspace).with_orchestrator(&fake);
+        let out = WaitAgentTool
+            .call(&ctx, &serde_json::json!({ "run_id": "child-1" }))
+            .expect("等待应返回结果");
+        assert!(out.content.contains("status=\"failed\""), "{}", out.content);
+        assert!(out.content.contains("上游 500"), "{}", out.content);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn inject_adds_exactly_the_four_orchestration_tools() {

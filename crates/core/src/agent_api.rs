@@ -136,6 +136,7 @@ struct RunEntry {
 /// 已结束子 run 的摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildResult {
+    pub(crate) run_id: String,
     pub(crate) parent_run_id: Option<String>,
     pub(crate) status: String,
     pub(crate) summary: Option<String>,
@@ -318,6 +319,7 @@ impl AgentHub {
             .insert(
                 run_id.to_string(),
                 ChildResult {
+                    run_id: run_id.to_string(),
                     parent_run_id,
                     status: status.to_string(),
                     summary,

@@ -68,7 +68,7 @@ pub(crate) mod testing;
 
 pub use error::AgentError;
 pub use event::{RunEventSink, StepPhase};
-pub use orchestrator::{ChildRun, Orchestrator};
+pub use orchestrator::{ChildOutcome, ChildRun, Orchestrator};
 pub use permission::{
     ApprovalReply, ApprovalRequest, Decider, Grant, PermissionGate, Ruling, ToolCall,
     DEFAULT_APPROVAL_TIMEOUT,
