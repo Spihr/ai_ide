@@ -24,6 +24,9 @@ pub trait Orchestrator: Send + Sync + std::fmt::Debug {
     /// 等一个子 run 结束；超时返回 `Ok(None)`，结果只给摘要。
     fn wait(&self, run_id: &str, timeout_ms: u64) -> Result<Option<String>, String>;
 
+    /// 等任一直接子 run 结束（`wait_agent` 未带 run_id 时用）。
+    fn wait_any(&self, timeout_ms: u64) -> Result<Option<String>, String>;
+
     /// 列出当前父 run 的直接子 run。
     fn list(&self) -> Vec<ChildRun>;
 

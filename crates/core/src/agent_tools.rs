@@ -50,6 +50,15 @@ impl Orchestrator for ChildOrchestrator {
         Ok(result.and_then(|result| result.summary))
     }
 
+    fn wait_any(&self, timeout_ms: u64) -> Result<Option<String>, String> {
+        let timeout = std::time::Duration::from_millis(timeout_ms.clamp(100, 300_000));
+        let result = self
+            .context
+            .hub
+            .wait_any_result(&self.context.parent_run_id, timeout);
+        Ok(result.and_then(|result| result.summary))
+    }
+
     fn list(&self) -> Vec<ChildRun> {
         self.context.hub.children_of(&self.context.parent_run_id)
     }
@@ -132,7 +141,7 @@ impl Tool for WaitAgentTool {
         "wait_agent"
     }
     fn description(&self) -> &str {
-        "等一个子 Agent 结束并取回摘要；超时返回 timeout。"
+        "等一个子 Agent 结束并取回摘要；不传 run_id 时等任一直接子 Agent，超时返回 timeout。"
     }
     fn parameters(&self) -> Value {
         json!({
@@ -140,24 +149,23 @@ impl Tool for WaitAgentTool {
             "properties": {
                 "run_id": { "type": "string" },
                 "timeout_ms": { "type": "integer", "minimum": 100, "maximum": 300000 }
-            },
-            "required": ["run_id"]
+            }
         })
     }
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let orchestrator = orchestrator(ctx)?;
-        let run_id = arg_str(args, "run_id")?;
+        let run_id = args.get("run_id").and_then(Value::as_str);
         let timeout = args
             .get("timeout_ms")
             .and_then(Value::as_u64)
             .unwrap_or(60_000);
-        match orchestrator.wait(run_id, timeout) {
-            Ok(Some(summary)) => Ok(ToolOutcome::new(format!(
-                "<child run_id=\"{run_id}\">\n{summary}\n</child>"
-            ))),
-            Ok(None) => Ok(ToolOutcome::new(format!(
-                "<child run_id=\"{run_id}\" status=\"timeout\"/>"
-            ))),
+        let result = match run_id.filter(|id| !id.trim().is_empty()) {
+            Some(run_id) => orchestrator.wait(run_id, timeout),
+            None => orchestrator.wait_any(timeout),
+        };
+        match result {
+            Ok(Some(summary)) => Ok(ToolOutcome::new(format!("<child>\n{summary}\n</child>"))),
+            Ok(None) => Ok(ToolOutcome::new("<child status=\"timeout\"/>")),
             Err(err) => Err(AgentError::ToolFailed {
                 tool: Self::NAME.to_string(),
                 message: err,

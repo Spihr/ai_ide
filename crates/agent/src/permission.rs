@@ -54,6 +54,10 @@ const WRITE_TOOLS: &[&str] = &["write", "edit", "create", "apply_diff"];
 
 /// 该工具是否会改动磁盘。
 ///
+/// 编排工具：由 profile 的 `orchestrator` 与 schema 裁剪把关；它们本身不碰磁盘，
+/// 真正危险的操作在子 Agent 的工具调用里再逐次过闸门，所以这里直接放行。
+const ORCHESTRATOR_TOOLS: &[&str] = &["spawn_agent", "wait_agent", "list_agents", "send_message"];
+
 /// 唯一的判断依据：循环的写盘留痕（`AgentLoop::with_write_hook`）与闸门的
 /// 「写工具放行」用的是同一份名单，免得一处新增工具、另一处忘了留快照。
 pub(crate) fn is_write_tool(name: &str) -> bool {
@@ -483,6 +487,9 @@ impl PermissionGate {
             }
             return ruling_for_path(ctx, call, true);
         }
+        if ORCHESTRATOR_TOOLS.contains(&tool) {
+            return Ruling::Allow;
+        }
         // 没登记过的工具不擅自放行：策略表里没有它，就让上层决定。
         Ruling::Ask(format!("工具 `{tool}` 不在默认策略表里，需要上层裁决"))
     }
@@ -870,6 +877,14 @@ mod tests {
             gate.ruling(&ctx, &ToolCall::new("list")),
             Ruling::Allow
         ));
+
+        // P1-08：编排工具本身不碰磁盘，危险操作在子 run 的工具调用里再审批。
+        for tool in ["spawn_agent", "wait_agent", "list_agents", "send_message"] {
+            assert!(
+                matches!(gate.ruling(&ctx, &ToolCall::new(tool)), Ruling::Allow),
+                "编排工具 {tool} 应直接放行"
+            );
+        }
     }
 
     #[test]

@@ -136,6 +136,7 @@ struct RunEntry {
 /// 已结束子 run 的摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildResult {
+    pub(crate) parent_run_id: Option<String>,
     pub(crate) status: String,
     pub(crate) summary: Option<String>,
     pub(crate) steps: u32,
@@ -303,13 +304,21 @@ impl AgentHub {
     }
 
     /// 子 run 收尾：先写结果再通知等待者，避免「通知到了、结果还没写」。
-    fn complete_run(&self, run_id: &str, status: &str, summary: Option<String>, steps: u32) {
+    fn complete_run(
+        &self,
+        run_id: &str,
+        parent_run_id: Option<String>,
+        status: &str,
+        summary: Option<String>,
+        steps: u32,
+    ) {
         self.results
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .insert(
                 run_id.to_string(),
                 ChildResult {
+                    parent_run_id,
                     status: status.to_string(),
                     summary,
                     steps,
@@ -369,6 +378,40 @@ impl AgentHub {
             .get(run_id)
             .map(|entry| entry.cancelled.load(Ordering::SeqCst))
             .unwrap_or(true)
+    }
+
+    /// 等某个父 run 下任一子 run 结束；超时返回 `None`。
+    pub(crate) fn wait_any_result(
+        &self,
+        parent_run_id: &str,
+        timeout: Duration,
+    ) -> Option<ChildResult> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut results = self.results.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            if let Some(result) = results
+                .values()
+                .find(|result| result.parent_run_id.as_deref() == Some(parent_run_id))
+            {
+                return Some(result.clone());
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, timed_out) = self
+                .results_cv
+                .wait_timeout(results, remaining)
+                .unwrap_or_else(|err| err.into_inner());
+            results = next;
+            if timed_out.timed_out()
+                && !results
+                    .values()
+                    .any(|result| result.parent_run_id.as_deref() == Some(parent_run_id))
+            {
+                return None;
+            }
+        }
     }
 
     /// 取某个运行的取消旗标（没注册过这个运行就是 `None`）。
@@ -912,6 +955,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         run_id: run_id.clone(),
         agent_id,
         profile_id,
+        parent_run_id: None,
         model_ref: model_ref.clone(),
         llm: Some(state.llm_handle()),
         mode: params.mode,
@@ -1219,6 +1263,8 @@ struct RunCtx {
     run_id: String,
     agent_id: String,
     profile_id: String,
+    /// 父 run；根运行为 None，子 run 用于 wait_any 归组。
+    parent_run_id: Option<String>,
     /// 本次运行的预设：提示词已用于首轮，工具裁剪 / 权限 / 上限在这里取。
     profile: AgentProfile,
     model_ref: ModelRef,
@@ -1331,6 +1377,7 @@ pub(crate) fn spawn_child(
         run_id: run_id.clone(),
         agent_id: profile.id.clone(),
         profile_id: profile.id.clone(),
+        parent_run_id: Some(context.parent_run_id.clone()),
         profile: profile.clone(),
         model_ref: model_ref.clone(),
         llm: context.llm.clone(),
@@ -1465,8 +1512,13 @@ async fn drive_run(
         AgentRunStatus::Cancelled => "cancelled",
         AgentRunStatus::Running | AgentRunStatus::Interrupted => "failed",
     };
-    ctx.hub
-        .complete_run(&ctx.run_id, status_text, summary.clone(), steps);
+    ctx.hub.complete_run(
+        &ctx.run_id,
+        ctx.parent_run_id.clone(),
+        status_text,
+        summary.clone(),
+        steps,
+    );
     ctx.hub.finish_run(&ctx.run_id);
     ctx.peer
         .notify(

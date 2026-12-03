@@ -87,6 +87,16 @@ fn wait_finished(core: &mut Core) -> Value {
     event["params"].clone()
 }
 
+/// 等指定 run 的 finished；父子 run 都会发事件，不能拿到第一条就当成父的。
+fn wait_finished_for(core: &mut Core, run_id: &str) -> Value {
+    loop {
+        let event = core.wait_notification("agent.finished");
+        if event["params"]["run_id"] == json!(run_id) {
+            return event["params"].clone();
+        }
+    }
+}
+
 #[test]
 fn agent_start_binds_session_persists_messages_and_lists_runs() {
     let data = TempDataDir::new("agent-flow");
@@ -227,12 +237,29 @@ struct MockProvider {
     join: Option<JoinHandle<()>>,
 }
 
+#[derive(Clone)]
+enum MockMode {
+    Tool { tool: String, arguments: String },
+    Orchestration,
+}
+
 impl MockProvider {
     fn start() -> Self {
         Self::start_with("read", json!({ "path": "README.md" }))
     }
 
     fn start_with(tool: &str, arguments: Value) -> Self {
+        Self::start_mode(MockMode::Tool {
+            tool: tool.to_string(),
+            arguments: arguments.to_string(),
+        })
+    }
+
+    fn start_orchestration() -> Self {
+        Self::start_mode(MockMode::Orchestration)
+    }
+
+    fn start_mode(mode: MockMode) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("绑定回环端口");
         let port = listener.local_addr().expect("本地地址").port();
         listener.set_nonblocking(true).expect("非阻塞监听");
@@ -242,18 +269,16 @@ impl MockProvider {
         let accepting_stop = Arc::clone(&stop);
         let accepting_seen = Arc::clone(&seen);
         let accepting_counter = Arc::clone(&counter);
-        let tool = tool.to_string();
-        let arguments = arguments.to_string();
+        let accepting_mode = mode.clone();
         let join = std::thread::spawn(move || {
             while !accepting_stop.load(Ordering::Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
                         let seen = Arc::clone(&accepting_seen);
                         let counter = Arc::clone(&accepting_counter);
-                        let tool = tool.clone();
-                        let arguments = arguments.clone();
+                        let mode = accepting_mode.clone();
                         std::thread::spawn(move || {
-                            let _ = serve(stream, seen, counter, tool, arguments);
+                            let _ = serve(stream, seen, counter, mode);
                         });
                     }
                     Err(err)
@@ -292,12 +317,70 @@ impl Drop for MockProvider {
     }
 }
 
+fn tool_frames(id: &str, name: &str, arguments: &str) -> Vec<Value> {
+    vec![
+        json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": id,
+                        "function": { "name": name, "arguments": arguments }
+                    }]
+                }
+            }]
+        }),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
+    ]
+}
+
+fn text_frames(text: &str) -> Vec<Value> {
+    vec![
+        json!({"choices": [{"index": 0, "delta": {"content": text}}]}),
+        json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+    ]
+}
+
+/// 按请求内容决定下一步：父 Agent 先 spawn，再 wait（不传 run_id），最后收尾；
+/// 子 Agent 直接回摘要。不按请求序号，避免父子请求并发时错位。
+fn orchestration_frames(body: &str) -> Vec<Value> {
+    let request: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    let messages = request["messages"].as_array().cloned().unwrap_or_default();
+    let system = messages
+        .iter()
+        .filter(|message| message["role"] == json!("system"))
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let last_tool = messages
+        .iter()
+        .rev()
+        .find(|message| message["role"] == json!("tool"))
+        .and_then(|message| message["content"].as_str())
+        .unwrap_or_default();
+
+    if system.contains("只读探索 Agent") {
+        return text_frames("子 Agent 找到了入口：src/main.ts:12");
+    }
+    if last_tool.contains("<child") {
+        return text_frames("父 Agent 已收到子 Agent 摘要");
+    }
+    if last_tool.contains("<spawned") {
+        return tool_frames("call-wait", "wait_agent", "{}");
+    }
+    tool_frames(
+        "call-spawn",
+        "spawn_agent",
+        r#"{"profile_id":"explore","goal":"找入口"}"#,
+    )
+}
+
 fn serve(
     mut stream: TcpStream,
     seen: Arc<Mutex<Vec<String>>>,
     counter: Arc<AtomicUsize>,
-    tool: String,
-    arguments: String,
+    mode: MockMode,
 ) -> std::io::Result<()> {
     stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
@@ -333,30 +416,18 @@ fn serve(
     let body_start = header_end + 4;
     let body_end = (body_start + content_length).min(raw.len());
     let body = String::from_utf8_lossy(&raw[body_start..body_end]).to_string();
-    seen.lock().expect("请求记录锁").push(body);
+    seen.lock().expect("请求记录锁").push(body.clone());
 
     let index = counter.fetch_add(1, Ordering::SeqCst);
-    let frames: Vec<Value> = if index == 0 {
-        vec![
-            json!({
-                "choices": [{
-                    "index": 0,
-                    "delta": {
-                        "tool_calls": [{
-                            "index": 0,
-                            "id": "call-1",
-                            "function": { "name": tool, "arguments": arguments }
-                        }]
-                    }
-                }]
-            }),
-            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}),
-        ]
-    } else {
-        vec![
-            json!({"choices": [{"index": 0, "delta": {"content": "done"}}]}),
-            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
-        ]
+    let frames: Vec<Value> = match mode {
+        MockMode::Tool { tool, arguments } => {
+            if index == 0 {
+                tool_frames("call-1", &tool, &arguments)
+            } else {
+                text_frames("done")
+            }
+        }
+        MockMode::Orchestration => orchestration_frames(&body),
     };
     let mut payload = String::new();
     for frame in frames {
@@ -558,6 +629,65 @@ fn explore_profile_hides_write_and_returns_4106() {
         !workspace.join("blocked.txt").exists(),
         "被过滤的写不应落盘"
     );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// P1-05/P1-08 的模型级闭环：Lead 自己 spawn explore，再 wait（不传 run_id），
+/// 子 Agent 回摘要，父 Agent 带着摘要收尾。
+#[test]
+fn lead_model_spawns_and_waits_for_child() {
+    let data = TempDataDir::new("agent-orchestration");
+    let workspace = unique_temp_dir("ai-ide-agent-orchestration", "ws");
+    let upstream = MockProvider::start_orchestration();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "编排脚本上游");
+
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let started = start_agent_with_profile(&mut core, &provider_id, "lead", "让子 Agent 找入口");
+    let parent = started["run_id"].as_str().expect("parent run").to_string();
+    let finished = wait_finished_for(&mut core, &parent);
+    assert_eq!(finished["status"], json!("completed"));
+    assert_eq!(finished["summary"], json!("父 Agent 已收到子 Agent 摘要"));
+
+    let events = core.events();
+    let child_started = events
+        .iter()
+        .find(|event| {
+            event["method"] == json!("agent.started")
+                && event["params"]["parent_run_id"] == json!(parent)
+        })
+        .expect("应有带 parent_run_id 的子 run started");
+    let child = child_started["params"]["run_id"]
+        .as_str()
+        .expect("child run")
+        .to_string();
+    assert_eq!(child_started["params"]["profile_id"], json!("explore"));
+
+    let tool_names: Vec<&str> = events
+        .iter()
+        .filter(|event| event["method"] == json!("agent.tool_call"))
+        .filter_map(|event| event["params"]["tool"].as_str())
+        .collect();
+    assert!(
+        tool_names.contains(&"spawn_agent"),
+        "父应调 spawn: {tool_names:?}"
+    );
+    assert!(
+        tool_names.contains(&"wait_agent"),
+        "父应调 wait: {tool_names:?}"
+    );
+
+    let got = core.ok("agent.get", json!({ "run_id": parent }));
+    let children = got["children"].as_array().expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["run_id"], json!(child));
+    assert_eq!(children[0]["profile_id"], json!("explore"));
+    assert_eq!(children[0]["status"], json!("completed"));
 
     let _ = std::fs::remove_dir_all(&workspace);
 }
