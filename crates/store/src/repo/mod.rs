@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod audit;
+pub mod goal;
 pub mod message;
 pub mod permission;
 pub mod plugin;

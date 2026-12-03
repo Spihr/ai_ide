@@ -121,6 +121,10 @@ async fn handle_request(peer: &Peer, state: &AppState, req: Request) {
         methods::agent::SEND => agent_api::send(peer, state, &req).await,
         // P3 epic：技能目录只读查询。
         methods::skill::LIST => crate::skill_api::list(peer, state, &req).await,
+        // P4-01：长期目标 CRUD。
+        methods::goal::CREATE => crate::goal_api::create(peer, state, &req).await,
+        methods::goal::LIST => crate::goal_api::list(peer, state, &req).await,
+        methods::goal::UPDATE => crate::goal_api::update(peer, state, &req).await,
 
         // 会话与消息（M5）：落盘在 crates/store，这里只做协议翻译
         methods::session::CREATE => session_api::create(peer, state, &req).await,

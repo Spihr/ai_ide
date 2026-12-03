@@ -1,0 +1,188 @@
+//! 长期目标 CRUD（P4-01）。首版只持久化，不自动续跑。
+
+use ai_ide_protocol::dto::{
+    GoalCreateParams, GoalListParams, GoalListResult, GoalUpdateParams, GoalView,
+};
+use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
+use ai_ide_store::{Goal, GoalPatch, NewGoal, Store};
+
+use crate::peer::Peer;
+use crate::state::AppState;
+
+const DEFAULT_ROUNDS: i64 = 3;
+const MAX_ROUNDS: i64 = 100;
+const STATUSES: &[&str] = &["active", "paused", "completed", "blocked"];
+
+fn parse<T: serde::de::DeserializeOwned>(
+    params: Option<&serde_json::Value>,
+) -> Result<T, ErrorObject> {
+    let value = params.cloned().unwrap_or(serde_json::Value::Null);
+    serde_json::from_value(value)
+        .map_err(|err| ErrorObject::invalid_params(format!("参数不合法：{err}")))
+}
+
+fn store_of(state: &AppState) -> Result<Store, ErrorObject> {
+    state
+        .store()
+        .cloned()
+        .ok_or_else(|| ErrorObject::internal("存储未就绪"))
+}
+
+fn to_view(goal: Goal) -> GoalView {
+    GoalView {
+        goal_id: goal.id,
+        title: goal.title,
+        objective: goal.objective,
+        status: goal.status,
+        session_id: goal.session_id,
+        workspace_path: goal.workspace_path,
+        max_rounds: goal.max_rounds,
+        rounds: goal.rounds,
+        last_run_id: goal.last_run_id,
+        created_at_ms: goal.created_at,
+        updated_at_ms: goal.updated_at,
+    }
+}
+
+fn valid_status(status: &str) -> bool {
+    STATUSES.contains(&status)
+}
+
+pub async fn create(peer: &Peer, state: &AppState, req: &Request) {
+    let params: GoalCreateParams = match parse(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let title = params.title.trim();
+    let objective = params.objective.trim();
+    if title.is_empty() || objective.is_empty() {
+        return peer
+            .respond_error(
+                &req.id,
+                &ErrorObject::invalid_params("title 与 objective 都不能为空"),
+            )
+            .await;
+    }
+    let max_rounds = params
+        .max_rounds
+        .unwrap_or(DEFAULT_ROUNDS)
+        .clamp(1, MAX_ROUNDS);
+    let store = match store_of(state) {
+        Ok(store) => store,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    match store
+        .create_goal(NewGoal {
+            title: title.to_string(),
+            objective: objective.to_string(),
+            session_id: params.session_id.filter(|value| !value.trim().is_empty()),
+            workspace_path: params
+                .workspace_path
+                .filter(|value| !value.trim().is_empty()),
+            max_rounds,
+        })
+        .await
+    {
+        Ok(goal) => peer.respond(&req.id, &to_view(goal)).await,
+        Err(err) => {
+            let err = ErrorObject::internal(format!("创建目标失败：{err}"));
+            peer.respond_error(&req.id, &err).await;
+        }
+    }
+}
+
+pub async fn list(peer: &Peer, state: &AppState, req: &Request) {
+    let params: GoalListParams = match parse(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    if let Some(status) = params.status.as_deref() {
+        if !valid_status(status) {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &ErrorObject::invalid_params(format!("未知目标状态：{status}")),
+                )
+                .await;
+        }
+    }
+    let store = match store_of(state) {
+        Ok(store) => store,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    match store
+        .list_goals(params.status.as_deref(), params.limit.unwrap_or(100))
+        .await
+    {
+        Ok(goals) => {
+            peer.respond(
+                &req.id,
+                &GoalListResult {
+                    goals: goals.into_iter().map(to_view).collect(),
+                },
+            )
+            .await
+        }
+        Err(err) => {
+            let err = ErrorObject::internal(format!("列出目标失败：{err}"));
+            peer.respond_error(&req.id, &err).await;
+        }
+    }
+}
+
+pub async fn update(peer: &Peer, state: &AppState, req: &Request) {
+    let params: GoalUpdateParams = match parse(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    if params.title.is_none()
+        && params.objective.is_none()
+        && params.status.is_none()
+        && params.max_rounds.is_none()
+    {
+        return peer
+            .respond_error(
+                &req.id,
+                &ErrorObject::invalid_params("title / objective / status / max_rounds 至少给一个"),
+            )
+            .await;
+    }
+    if let Some(status) = params.status.as_deref() {
+        if !valid_status(status) {
+            return peer
+                .respond_error(
+                    &req.id,
+                    &ErrorObject::invalid_params(format!("未知目标状态：{status}")),
+                )
+                .await;
+        }
+    }
+    if let Some(title) = params.title.as_deref() {
+        if title.trim().is_empty() {
+            return peer
+                .respond_error(&req.id, &ErrorObject::invalid_params("title 不能为空白"))
+                .await;
+        }
+    }
+    let store = match store_of(state) {
+        Ok(store) => store,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let patch = GoalPatch {
+        title: params.title.map(|value| value.trim().to_string()),
+        objective: params.objective,
+        status: params.status,
+        max_rounds: params.max_rounds.map(|value| value.clamp(1, MAX_ROUNDS)),
+    };
+    match store.update_goal(&params.goal_id, patch).await {
+        Ok(Some(goal)) => peer.respond(&req.id, &to_view(goal)).await,
+        Ok(None) => {
+            let err = ErrorObject::new(ErrorCode::INVALID_PARAMS, "目标不存在");
+            peer.respond_error(&req.id, &err).await;
+        }
+        Err(err) => {
+            let err = ErrorObject::internal(format!("更新目标失败：{err}"));
+            peer.respond_error(&req.id, &err).await;
+        }
+    }
+}

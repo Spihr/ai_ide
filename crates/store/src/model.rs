@@ -875,6 +875,42 @@ pub struct NewPluginCapability<'a> {
     pub granted_at: Option<i64>,
 }
 
+/// 一个长期目标（P4-01）。首版只持久化，不自动续跑。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Goal {
+    pub id: String,
+    pub title: String,
+    pub objective: String,
+    /// `active` / `paused` / `completed` / `blocked`
+    pub status: String,
+    pub session_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub max_rounds: i64,
+    pub rounds: i64,
+    pub last_run_id: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 新建目标的入参。
+#[derive(Debug, Clone)]
+pub struct NewGoal {
+    pub title: String,
+    pub objective: String,
+    pub session_id: Option<String>,
+    pub workspace_path: Option<String>,
+    pub max_rounds: i64,
+}
+
+/// 目标的可选更新。
+#[derive(Debug, Clone, Default)]
+pub struct GoalPatch {
+    pub title: Option<String>,
+    pub objective: Option<String>,
+    pub status: Option<String>,
+    pub max_rounds: Option<i64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

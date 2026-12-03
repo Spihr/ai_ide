@@ -61,6 +61,8 @@ pub mod context;
 pub mod core_log;
 pub mod dispatch;
 pub mod git_api;
+/// 长期目标处理器（P4-01）：`goal.create/list/update`。
+pub mod goal_api;
 /// Inline Edit 处理器（M3 切片三）：`inline_edit.propose` —— 读选区、补全一次、算 diff。
 pub mod inline_edit_api;
 pub mod llm_api;

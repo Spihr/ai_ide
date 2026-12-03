@@ -4692,6 +4692,76 @@ pub struct SkillListResult {
     pub skills: Vec<SkillInfo>,
 }
 
+/// 一个长期目标（P4-01）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GoalView {
+    pub goal_id: String,
+    pub title: String,
+    pub objective: String,
+    /// `active` / `paused` / `completed` / `blocked`
+    pub status: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub workspace_path: Option<String>,
+    #[ts(type = "number")]
+    pub max_rounds: i64,
+    #[ts(type = "number")]
+    pub rounds: i64,
+    #[serde(default)]
+    pub last_run_id: Option<String>,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    #[ts(type = "number")]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GoalCreateParams {
+    pub title: String,
+    pub objective: String,
+    #[serde(default)]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub workspace_path: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub max_rounds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GoalListParams {
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GoalListResult {
+    pub goals: Vec<GoalView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GoalUpdateParams {
+    pub goal_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub objective: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub max_rounds: Option<i64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

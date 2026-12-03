@@ -18,6 +18,11 @@
 export type { ErrorCode } from "./generated/ErrorCode";
 export type { SkillInfo } from "./generated/SkillInfo";
 export type { SkillListResult } from "./generated/SkillListResult";
+export type { GoalView } from "./generated/GoalView";
+export type { GoalCreateParams } from "./generated/GoalCreateParams";
+export type { GoalListParams } from "./generated/GoalListParams";
+export type { GoalListResult } from "./generated/GoalListResult";
+export type { GoalUpdateParams } from "./generated/GoalUpdateParams";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -536,6 +541,11 @@ export const Methods = {
   },
   skill: {
     list: "skill.list",
+  },
+  goal: {
+    create: "goal.create",
+    list: "goal.list",
+    update: "goal.update",
   },
   session: {
     create: "session.create",

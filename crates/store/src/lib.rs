@@ -56,9 +56,10 @@ pub mod store;
 pub use error::{Result, StoreError};
 pub use model::{
     audit_actor, audit_kind, now_millis, plugin_status, status_from_str, status_to_str, AgentRun,
-    AuditEvent, AuditFilter, AuditQuery, ForkOutcome, Message, NewAgentRun, NewAuditEvent,
-    NewMessage, NewPermissionRule, NewPlugin, NewPluginCapability, NewSession, PermissionRule,
-    PluginCapability, PluginRecord, Session, SessionQuery, MAX_FORK_MESSAGES,
+    AuditEvent, AuditFilter, AuditQuery, ForkOutcome, Goal, GoalPatch, Message, NewAgentRun,
+    NewAuditEvent, NewGoal, NewMessage, NewPermissionRule, NewPlugin, NewPluginCapability,
+    NewSession, PermissionRule, PluginCapability, PluginRecord, Session, SessionQuery,
+    MAX_FORK_MESSAGES,
 };
 pub use redact::{is_sensitive_key, mask_secret, redact_text, redact_value, MASK};
 pub use repo::audit::MAX_AUDIT_LIMIT;
