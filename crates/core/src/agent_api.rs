@@ -590,15 +590,11 @@ fn store_error_object(err: StoreError) -> ErrorObject {
 /// 也不要在每轮启动时为一个近似值做一次全量编码。精确计费仍由上游 `usage` 回传。
 const HISTORY_CHAR_BUDGET: usize = 48_000;
 
-/// 读工作区根目录规则文件并包成一条 system 消息（P3 epic 第一刀）。
-///
-/// 只读、不执行；所有文件都按字节截断到单文件上限，合计再截一次。空文件 /
-/// 不存在的文件直接跳过；一个都没有就返回 `None`，不制造空的 `<rules>`。
-fn load_rules(root: &std::path::Path) -> Option<String> {
-    let mut parts = Vec::new();
-    let mut total = 0usize;
+/// 读一组目录里的规则文件；`label_dir` 为空表示根目录（标签只写文件名）。
+fn read_rule_chunks(dir: &std::path::Path, label_dir: &str, total: &mut usize) -> Vec<String> {
+    let mut chunks = Vec::new();
     for name in RULE_FILES {
-        let path = root.join(name);
+        let path = dir.join(name);
         let Ok(bytes) = std::fs::read(&path) else {
             continue;
         };
@@ -610,18 +606,28 @@ fn load_rules(root: &std::path::Path) -> Option<String> {
         if text.is_empty() {
             continue;
         }
-        let chunk = format!("### {name}\n{text}");
-        if total + chunk.len() > RULE_TOTAL_CAP {
-            let remaining = RULE_TOTAL_CAP.saturating_sub(total);
+        let label = if label_dir.is_empty() {
+            (*name).to_string()
+        } else {
+            format!("{label_dir}/{name}")
+        };
+        let chunk = format!("### {label}\n{text}");
+        if *total + chunk.len() > RULE_TOTAL_CAP {
+            let remaining = RULE_TOTAL_CAP.saturating_sub(*total);
             if remaining == 0 {
                 break;
             }
-            parts.push(chunk.chars().take(remaining).collect::<String>());
+            chunks.push(chunk.chars().take(remaining).collect::<String>());
+            *total = RULE_TOTAL_CAP;
             break;
         }
-        total += chunk.len();
-        parts.push(chunk);
+        *total += chunk.len();
+        chunks.push(chunk);
     }
+    chunks
+}
+
+fn wrap_rules(parts: &[String]) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
@@ -629,6 +635,65 @@ fn load_rules(root: &std::path::Path) -> Option<String> {
         "<rules>\n以下是工作区作者提供的规则，按优先级从高到低；与系统提示冲突时以系统提示的安全边界为准。\n{}\n</rules>",
         parts.join("\n\n")
     ))
+}
+
+/// 读工作区根目录规则文件并包成一条 system 消息（P3 epic 第一刀）。
+///
+/// 只读、不执行；所有文件都按字节截断到单文件上限，合计再截一次。空文件 /
+/// 不存在的文件直接跳过；一个都没有就返回 `None`，不制造空的 `<rules>`。
+fn load_rules(root: &std::path::Path) -> Option<String> {
+    let mut total = 0usize;
+    let chunks = read_rule_chunks(root, "", &mut total);
+    wrap_rules(&chunks)
+}
+
+/// 按上下文引用路径读**子目录**规则（P3 epic）：外层在前、内层在后。
+///
+/// 只沿引用文件的祖先目录找，不扫全仓库；根目录已由 [`load_rules`] 注入，这里
+/// 从第一层子目录开始，避免同一条规则出现两次。
+fn load_subdir_rules(root: &std::path::Path, refs: &[String]) -> Option<String> {
+    let mut dirs: Vec<(usize, std::path::PathBuf, String)> = Vec::new();
+    for raw in refs {
+        let path = std::path::Path::new(raw);
+        let absolute = if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            root.join(path)
+        };
+        let Ok(relative) = absolute.strip_prefix(root) else {
+            continue;
+        };
+        let Some(parent) = relative.parent() else {
+            continue;
+        };
+        let mut current = root.to_path_buf();
+        let mut label = String::new();
+        for part in parent.components() {
+            current.push(part);
+            if !label.is_empty() {
+                label.push('/');
+            }
+            label.push_str(&part.as_os_str().to_string_lossy());
+            if current == root || dirs.iter().any(|(_, dir, _)| dir == &current) {
+                continue;
+            }
+            dirs.push((
+                label.matches('/').count() + 1,
+                current.clone(),
+                label.clone(),
+            ));
+        }
+    }
+    // 浅层在前、深层在后；同层按路径稳定排序。
+    dirs.sort_by(|left, right| left.0.cmp(&right.0).then_with(|| left.2.cmp(&right.2)));
+    let mut total = 0usize;
+    let mut chunks = Vec::new();
+    for (_, dir, label) in dirs {
+        for chunk in read_rule_chunks(&dir, &label, &mut total) {
+            chunks.push(chunk);
+        }
+    }
+    wrap_rules(&chunks)
 }
 
 /// 从已安装插件账本收集技能目录（P3 epic）。
@@ -920,6 +985,20 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
     // P3 epic：工作区规则只读注入，放在角色提示之后、引用之前。
     if let Some(workspace) = &workspace {
         if let Some(rules) = load_rules(&workspace.root) {
+            messages.push(ChatMessage {
+                role: ChatRole::System,
+                content: rules,
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+        let rule_refs = params
+            .context_refs
+            .iter()
+            .map(|item| item.path.clone())
+            .collect::<Vec<_>>();
+        if let Some(rules) = load_subdir_rules(&workspace.root, &rule_refs) {
             messages.push(ChatMessage {
                 role: ChatRole::System,
                 content: rules,
@@ -2268,6 +2347,24 @@ mod tests {
         assert!(agents < project, "AGENTS.md 应排在 .aiide/rules.md 前");
         assert!(rules.contains("### AGENTS.md"));
         assert!(!load_rules(&dir.join("missing")).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn subdir_rules_are_ordered_outer_to_inner() {
+        let dir = std::env::temp_dir().join(format!("ai-ide-subrules-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("src/a/.aiide")).expect("建目录");
+        std::fs::write(dir.join("AGENTS.md"), "根规则").expect("根");
+        std::fs::write(dir.join("src/AGENTS.md"), "src 规则").expect("src");
+        std::fs::write(dir.join("src/a/.aiide/rules.md"), "深层规则").expect("deep");
+        let rules =
+            load_subdir_rules(&dir, &["src/a/main.rs".to_string()]).expect("应读到子目录规则");
+        assert!(!rules.contains("根规则"), "根规则应由 load_rules 单独注入");
+        let src = rules.find("src 规则").expect("src 规则");
+        let deep = rules.find("深层规则").expect("深层规则");
+        assert!(src < deep, "外层应排在内层前");
+        assert!(rules.contains("### src/AGENTS.md"));
+        assert!(load_subdir_rules(&dir, &[]).is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

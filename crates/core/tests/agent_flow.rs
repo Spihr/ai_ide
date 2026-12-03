@@ -935,6 +935,47 @@ fn skill_list_and_start_inject_workspace_skill() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P3 epic：上下文引用命中子目录时，`src/AGENTS.md` 排在根规则之后注入。
+#[test]
+fn subdir_rules_follow_referenced_file() {
+    let data = TempDataDir::new("agent-subrules");
+    let workspace = unique_temp_dir("ai-ide-agent-subrules", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from subrules\n").expect("README");
+    std::fs::write(workspace.join("AGENTS.md"), "ROOT-RULE 根规则\n").expect("根规则");
+    std::fs::create_dir_all(workspace.join("src")).expect("src");
+    std::fs::write(workspace.join("src/main.ts"), "export {}\n").expect("main");
+    std::fs::write(workspace.join("src/AGENTS.md"), "SRC-RULE 子目录规则\n").expect("子规则");
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "规则上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "读 README",
+            "mode": "agent",
+            "context_refs": [{ "kind": "file", "path": "src/main.ts" }],
+            "max_steps": 2,
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    let body = upstream.bodies().first().cloned().unwrap_or_default();
+    let root = body.find("ROOT-RULE").expect("根规则");
+    let src = body.find("SRC-RULE").expect("子目录规则");
+    assert!(root < src, "根规则应排在子目录规则前：{body}");
+    assert!(body.contains("### src/AGENTS.md"));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");
