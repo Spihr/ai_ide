@@ -18,6 +18,7 @@ import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
+import { parseSkillCommand } from '../agent-skill-command'
 import { agentApi } from '../agent-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
@@ -52,6 +53,7 @@ export function AgentPanel(): React.JSX.Element {
   const [maxSteps, setMaxSteps] = useState('')
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [skillId, setSkillId] = useState('')
+  const [commandError, setCommandError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -81,20 +83,34 @@ export function AgentPanel(): React.JSX.Element {
       : ''
 
   const start = (): void => {
+    const command = parseSkillCommand(goal, skills)
+    if (command.error !== null) {
+      setCommandError(command.error)
+      return
+    }
+    setCommandError(null)
+    const skillForRun = command.skillId ?? currentSkillId
     const parsed = Number(maxSteps.trim())
     // 空 / 非法 / 非正数一律当「不设上限」交给内核默认值，不在这里编一个数字出来。
-    const limit = maxSteps.trim() === '' || !Number.isFinite(parsed) || parsed <= 0 ? null : Math.floor(parsed)
+    const limit =
+      maxSteps.trim() === '' || !Number.isFinite(parsed) || parsed <= 0 ? null : Math.floor(parsed)
     void startRun({
-      goal,
+      goal: command.goal,
       modelRef: ai.selectedModel,
       chips: ai.chips,
       mode,
       maxSteps: limit,
-      skillId: currentSkillId || null
+      skillId: skillForRun || null
     }).then((ok) => {
       // 只在这一条真的发出去了之后才清空目标：失败时把用户写的东西留着，
       // 否则他要凭记忆重打一遍。
-      if (ok) setGoal('')
+      if (ok) {
+        setGoal('')
+        if (command.skillId !== null) {
+          setSkillId(command.skillId)
+          saveSkillForSession(window.localStorage, sessions.currentId, command.skillId)
+        }
+      }
     })
   }
 
@@ -108,7 +124,7 @@ export function AgentPanel(): React.JSX.Element {
         className="ai-input ai-textarea"
         data-testid="agent-goal"
         value={goal}
-        placeholder="这次要完成什么？（自然语言目标，例如「给 config 模块补上超时配置」）"
+        placeholder="这次要完成什么？支持 /skill <id> <目标>，例如 /skill review 看 README"
         onChange={(event) => setGoal(event.target.value)}
       />
 
@@ -166,6 +182,12 @@ export function AgentPanel(): React.JSX.Element {
         {ai.selectedModel === null ? '先在上方对话区选一个模型。' : `模型：${ai.selectedModel.model_id}`}
         {ai.chips.length > 0 ? ` · 携带 ${ai.chips.length} 条引用（取自对话区的引用列表）` : ''}
       </div>
+
+      {commandError !== null ? (
+        <div className="ai-result ai-result--bad" data-testid="agent-command-error">
+          {commandError}
+        </div>
+      ) : null}
 
       {agent.hint !== null ? (
         <div className="ai-result ai-result--bad" data-testid="agent-hint">
