@@ -23,6 +23,7 @@ import { agentApi } from '../agent-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
+import { GoalPanel } from './GoalPanel'
 
 const OUTCOME_TEXT: Record<AgentRunStatus, string> = {
   completed: '已完成',
@@ -141,6 +142,7 @@ export function AgentPanel(): React.JSX.Element {
       <h3 className="ai-section__title">Agent 运行</h3>
 
       <AgentTeamPanel />
+      <GoalPanel />
 
       <textarea
         className="ai-input ai-textarea"
