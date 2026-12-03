@@ -1275,7 +1275,7 @@ pub async fn recover_goals(peer: Arc<Peer>, state: Arc<AppState>) {
             method: methods::agent::START.to_string(),
             params: Some(value),
         };
-        crate::dispatch::enqueue_auto_start(Arc::clone(&peer), Arc::clone(&state), req);
+        crate::background::enqueue_agent_start(Arc::clone(&peer), Arc::clone(&state), req);
     }
 }
 
@@ -1837,7 +1837,7 @@ async fn drive_run(
                             method: methods::agent::START.to_string(),
                             params: Some(value),
                         };
-                        crate::dispatch::enqueue_auto_start(peer, state, req);
+                        crate::background::enqueue_agent_start(peer, state, req);
                     }
                 }
             }

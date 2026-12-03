@@ -33,28 +33,8 @@ use ai_ide_protocol::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use tracing::{debug, info, warn};
-
-/// 后台续跑队列（P4-01）：运行收尾把「下一次 agent.start」投进来，由独立 worker
-/// 重走标准启动路径，避免在 `drive_run` 的 future 里递归调用 `start`。
-type AutoStartRequest = (Arc<Peer>, Arc<AppState>, Request);
-
-static AUTO_START_QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<AutoStartRequest>> =
-    OnceLock::new();
-
-pub fn enqueue_auto_start(peer: Arc<Peer>, state: Arc<AppState>, req: Request) {
-    let sender = AUTO_START_QUEUE.get_or_init(|| {
-        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<AutoStartRequest>();
-        tokio::spawn(async move {
-            while let Some((peer, state, req)) = receiver.recv().await {
-                agent_api::start(&peer, state, &req).await;
-            }
-        });
-        sender
-    });
-    let _ = sender.send((peer, state, req));
-}
 
 /// 处理一行 NDJSON。
 pub async fn handle_line(peer: &Peer, state: Arc<AppState>, line: &str) {
