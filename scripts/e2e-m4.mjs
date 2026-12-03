@@ -120,6 +120,15 @@ function parseArgs(argv) {
 const opts = parseArgs(process.argv.slice(2))
 const credsSource = opts.credsExplicit ? '--creds / AI_IDE_E2E_CREDS' : '默认路径'
 
+// 内核把 Provider 配置写到 `%APPDATA%/ai-ide`。联调必须隔离：既不能污染真实配置，
+// 也避免在受限环境里因用户目录不可写而让 agent.start 直接失败。
+if (!opts.checkCreds) {
+  const isolatedAppData = join(opts.sandbox, '.appdata')
+  mkdirSync(isolatedAppData, { recursive: true })
+  process.env.APPDATA = isolatedAppData
+  process.env.LOCALAPPDATA = isolatedAppData
+}
+
 /**
  * 出错即退。用同步写 fd 2：`console.error` 走的是异步写，紧跟 `process.exit` 时，
  * 管道下（CI / 重定向）多行提示会被截断，只剩第一行。
@@ -1053,7 +1062,7 @@ for (const task of baselineTasks) {
   await task.setup(root)
 
   let run = { status: 'not-started', steps: -1, summary: null, approvals: [], durationMs: 0 }
-  let analysis = { rounds: 0, toolCalls: [], results: [], ambiguousCount: 0, errorCount: 0, usage: { prompt: 0, completion: 0 } }
+  let analysis = { rounds: 0, toolCalls: [], modelToolCalls: [], results: [], ambiguousCount: 0, errorCount: 0, usage: { prompt: 0, completion: 0 } }
   let error = null
   try {
     run = await withSession(root, (session) => session.runAgent({ model: chosen.model, goal: task.goal, maxSteps: task.maxSteps }))
@@ -1087,8 +1096,9 @@ for (const task of baselineTasks) {
 
   console.log(`\n任务 ${task.id}：${task.title}`)
   console.log(`  status=${run.status} steps=${run.steps} 轮次=${analysis.rounds} 耗时=${run.durationMs} ms 审批=${run.approvals.length}`)
+  if (error) console.log(`  联调报错：${error}`)
   console.log(`  工具序列=[${analysis.toolCalls.map((c) => c.name).join(', ')}]`)
-  if (analysis.toolCalls.length === 0 && analysis.modelToolCalls.length > 0) {
+  if (analysis.toolCalls.length === 0 && (analysis.modelToolCalls ?? []).length > 0) {
     console.log(
       `  模型已发起的调用（尚未回流）=[${analysis.modelToolCalls
         .map((c) => `${c.name}(${String(c.args).slice(0, 80)})`)
@@ -1113,7 +1123,7 @@ if (caseTotal > 0) {
     writeFileSync(join(root, item.file), item.content, 'utf8')
 
     let run = { status: 'not-started', steps: -1, summary: null, approvals: [], durationMs: 0 }
-    let analysis = { rounds: 0, toolCalls: [], results: [], ambiguousCount: 0, errorCount: 0, usage: { prompt: 0, completion: 0 } }
+    let analysis = { rounds: 0, toolCalls: [], modelToolCalls: [], results: [], ambiguousCount: 0, errorCount: 0, usage: { prompt: 0, completion: 0 } }
     let error = null
     try {
       run = await withSession(root, (session) =>
