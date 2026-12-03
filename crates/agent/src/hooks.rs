@@ -31,14 +31,36 @@ pub struct HookCommand {
 pub struct Hooks {
     pub pre_tool_use: Vec<HookCommand>,
     pub post_tool_use: Vec<HookCommand>,
+    /// 配置文件存在但读不出来/不是合法 JSON：fail closed，所有工具都拒绝。
+    pub broken: Option<String>,
 }
 
 impl Hooks {
     /// 读取 `.aiide/hooks.json`；文件不存在/无任何 hook 返回 `None`。
+    /// 文件存在但读不出来/不是合法 JSON 时返回 `broken`，由调用方 fail closed。
     pub fn load(root: &Path) -> Option<Self> {
         let path = root.join(".aiide").join("hooks.json");
-        let text = std::fs::read_to_string(path).ok()?;
-        let value: Value = serde_json::from_str(&text).ok()?;
+        if !path.exists() {
+            return None;
+        }
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(err) => {
+                return Some(Self {
+                    broken: Some(format!("无法读取 .aiide/hooks.json：{err}")),
+                    ..Default::default()
+                });
+            }
+        };
+        let value: Value = match serde_json::from_str(&text) {
+            Ok(value) => value,
+            Err(err) => {
+                return Some(Self {
+                    broken: Some(format!(".aiide/hooks.json 不是合法 JSON：{err}")),
+                    ..Default::default()
+                });
+            }
+        };
         let parse = |key: &str| {
             value
                 .get(key)
@@ -49,6 +71,7 @@ impl Hooks {
         let hooks = Self {
             pre_tool_use: parse("pre_tool_use"),
             post_tool_use: parse("post_tool_use"),
+            broken: None,
         };
         if hooks.is_empty() {
             None
@@ -59,11 +82,14 @@ impl Hooks {
 
     /// 是否有任何 hook；runner 用它决定是否禁用只读并行（并行路径不跑 hook）。
     pub fn is_empty(&self) -> bool {
-        self.pre_tool_use.is_empty() && self.post_tool_use.is_empty()
+        self.broken.is_none() && self.pre_tool_use.is_empty() && self.post_tool_use.is_empty()
     }
 
     /// 依次跑 pre hooks；任一拒绝/异常都返回错误。
     pub fn pre_tool_use(&self, tool: &str, args: &str) -> Result<(), AgentError> {
+        if let Some(reason) = &self.broken {
+            return Err(hook_error(tool, reason.clone()));
+        }
         let payload = serde_json::json!({ "tool": tool, "args": args }).to_string();
         for hook in &self.pre_tool_use {
             hook.run_pre(&payload, tool)?;
@@ -80,6 +106,9 @@ impl Hooks {
         summary: &str,
         code: Option<i32>,
     ) -> Result<(), AgentError> {
+        if let Some(reason) = &self.broken {
+            return Err(hook_error(tool, reason.clone()));
+        }
         let payload = serde_json::json!({
             "tool": tool,
             "args": args,
@@ -260,12 +289,27 @@ mod tests {
         let hooks = Hooks {
             pre_tool_use: Vec::new(),
             post_tool_use: vec![hook],
+            ..Default::default()
         };
         hooks
             .post_tool_use("read", "{}", true, "读到 1 行", None)
             .expect("post hook 应成功");
         assert_eq!(std::fs::read_to_string(&marker).expect("marker"), "ok");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malformed_config_fails_closed() {
+        let root = workspace("broken");
+        std::fs::write(root.join(".aiide/hooks.json"), "{not json").expect("写坏配置");
+        let hooks = Hooks::load(&root).expect("坏配置也要返回 Hook 状态");
+        assert!(hooks.broken.is_some());
+        assert!(!hooks.is_empty());
+        let err = hooks
+            .pre_tool_use("read", "{}")
+            .expect_err("坏配置应拒绝工具");
+        assert!(err.to_string().contains("不是合法 JSON"), "{err}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
