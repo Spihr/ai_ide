@@ -8,7 +8,8 @@
 
 import { useMemo, useState } from 'react'
 
-import { refreshRuns, useAgent, type AgentRun } from '../agent-store'
+import { useAi } from '../ai-store'
+import { refreshRuns, startRun, stopRun, useAgent, type AgentRun } from '../agent-store'
 
 const STATUS_TEXT: Record<AgentRun['status'], string> = {
   running: '运行中',
@@ -54,6 +55,7 @@ function RunRow({
 
 export function AgentTeamPanel(): React.JSX.Element {
   const agent = useAgent()
+  const ai = useAi()
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
 
@@ -151,6 +153,45 @@ export function AgentTeamPanel(): React.JSX.Element {
               ))}
             </ul>
           ) : null}
+          {selected.artifacts && selected.artifacts.length > 0 ? (
+            <ul className="team-detail__tools" data-testid="team-artifacts">
+              {selected.artifacts.map((artifact) => (
+                <li key={artifact.id}>
+                  {artifact.kind} · {artifact.title}
+                  {artifact.path ? ` · ${artifact.path}` : ''}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          <div className="team-detail__actions">
+            {selected.status === 'running' ? (
+              <button
+                className="ai-button ai-button--tiny"
+                type="button"
+                data-testid="team-stop"
+                disabled={selected.stopping}
+                onClick={() => void stopRun(selected.runId)}
+              >
+                {selected.stopping ? '停止中…' : '停止'}
+              </button>
+            ) : (
+              <button
+                className="ai-button ai-button--tiny"
+                type="button"
+                data-testid="team-rerun"
+                onClick={() => {
+                  void startRun({
+                    goal: selected.goal,
+                    modelRef: ai.selectedModel,
+                    chips: [],
+                    profileId: selected.profileId
+                  })
+                }}
+              >
+                重跑
+              </button>
+            )}
+          </div>
           {selected.summary ? <div className="team-detail__summary">{selected.summary}</div> : null}
         </div>
       ) : null}

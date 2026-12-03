@@ -21,6 +21,7 @@ import { useSyncExternalStore } from 'react'
 import {
   Methods,
   type AgentApprovalRequiredEvent,
+  type AgentArtifact,
   type AgentDecideParams,
   type AgentFinishedEvent,
   type AgentMode,
@@ -138,6 +139,8 @@ export interface AgentRun {
   summary: string | null
   /** P2-05 计划（`todo_write` 最近一次）。 */
   plan?: AgentTask[]
+  /** 运行产物（检查点 / diff / 报告）。 */
+  artifacts?: AgentArtifact[]
   /** 用户已按「停止」，等内核的 `agent.finished` 收口。 */
   stopping: boolean
 }
@@ -216,6 +219,7 @@ function viewToRun(view: AgentRunView): AgentRun {
     tools: [],
     summary: view.summary,
     plan: view.plan,
+    artifacts: view.artifacts,
     stopping: false
   }
 }
@@ -274,6 +278,8 @@ export interface StartRunInput {
   mode?: AgentMode
   /** 步数上限；`null` 表示用内核默认值。 */
   maxSteps?: number | null
+  /** 预设；空表示用内核默认的 lead。 */
+  profileId?: string | null
 }
 
 /** 发起一次运行。返回是否真的发出去了（参数不全时只更新提示）。 */
@@ -299,7 +305,7 @@ export async function startRun(input: StartRunInput): Promise<boolean> {
     permissions_override: null,
     // M9 P0：工作区 / 预设 / 历史窗口仍走内核缺省；会话绑定在下一刀接。
     workspace_id: null,
-    profile_id: null,
+    profile_id: input.profileId ?? null,
     history_limit: null
   }
 

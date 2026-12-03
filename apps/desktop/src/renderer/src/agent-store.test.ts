@@ -250,6 +250,8 @@ describe('agent-store · 发起运行', () => {
     expect(params.session_id).toBeNull()
     expect(params.mode).toBe('agent')
     expect(params.max_steps).toBeNull()
+    // 默认不发预设，内核用 lead。
+    expect(params.profile_id).toBeNull()
     // 外壳不提供绕过内核闸门的入口：这一项永远是 null。
     expect(params.permissions_override).toBeNull()
     // 引用与 `llm.chat_stream` 的 `context.refs` 同一形状、同一来源。
@@ -271,6 +273,18 @@ describe('agent-store · 发起运行', () => {
     const params = callAt().params as unknown as AgentStartParams
     expect(params.mode).toBe('chat')
     expect(params.max_steps).toBe(7)
+  })
+
+  it('重跑时把原预设传给内核', async () => {
+    await startRun({
+      goal: '再跑一次',
+      modelRef: MODEL,
+      chips: [],
+      profileId: 'explore'
+    })
+
+    const params = callAt().params as unknown as AgentStartParams
+    expect(params.profile_id).toBe('explore')
   })
 
   it('回执的 run_id 落进运行表，状态为运行中', async () => {

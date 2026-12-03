@@ -2631,6 +2631,12 @@ button {
   white-space: pre-wrap;
 }
 
+.team-detail__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
 /* M9 时间线：工具卡片与运行头跟气泡同列，但用左侧色条区分语义。 */
 .ai-bubble--tool {
   border-left: 3px solid var(--accent, #4c8dff);
