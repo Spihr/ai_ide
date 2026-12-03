@@ -239,7 +239,15 @@ struct MockProvider {
 
 #[derive(Clone)]
 enum MockMode {
-    Tool { tool: String, arguments: String },
+    Tool {
+        tool: String,
+        arguments: String,
+    },
+    SlowTool {
+        tool: String,
+        arguments: String,
+        delay: Duration,
+    },
     Orchestration,
 }
 
@@ -257,6 +265,14 @@ impl MockProvider {
 
     fn start_orchestration() -> Self {
         Self::start_mode(MockMode::Orchestration)
+    }
+
+    fn start_slow_with(tool: &str, arguments: Value, delay: Duration) -> Self {
+        Self::start_mode(MockMode::SlowTool {
+            tool: tool.to_string(),
+            arguments: arguments.to_string(),
+            delay,
+        })
     }
 
     fn start_mode(mode: MockMode) -> Self {
@@ -423,6 +439,18 @@ fn serve(
         MockMode::Tool { tool, arguments } => {
             if index == 0 {
                 tool_frames("call-1", &tool, &arguments)
+            } else {
+                text_frames("done")
+            }
+        }
+        MockMode::SlowTool {
+            tool,
+            arguments,
+            delay,
+        } => {
+            if index == 0 {
+                std::thread::sleep(delay);
+                tool_frames("call-slow", &tool, &arguments)
             } else {
                 text_frames("done")
             }
@@ -633,8 +661,57 @@ fn explore_profile_hides_write_and_returns_4106() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
-/// P1-05/P1-08 的模型级闭环：Lead 自己 spawn explore，再 wait（不传 run_id），
-/// 子 Agent 回摘要，父 Agent 带着摘要收尾。
+/// P1 遗留补齐：`agent.send` 对**在途** run 的注入。慢上游让 run 停在首轮，
+/// 等 send 把消息放进 inbox；工具结果之后的下一轮模型请求必须带上它。
+#[test]
+fn agent_send_injects_into_a_live_run() {
+    let data = TempDataDir::new("agent-send-live");
+    let workspace = unique_temp_dir("ai-ide-agent-send-live", "ws");
+    std::fs::write(workspace.join("README.md"), "hello\n").expect("写 README");
+    let upstream = MockProvider::start_slow_with(
+        "read",
+        json!({ "path": "README.md" }),
+        std::time::Duration::from_millis(400),
+    );
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "慢速上游");
+
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let started =
+        start_agent_with_profile(&mut core, &provider_id, "lead", "先读 README，再等我补充");
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+
+    let sent = core.ok(
+        "agent.send",
+        json!({ "run_id": run_id, "text": "补充：顺便说明入口" }),
+    );
+    assert_eq!(sent["ok"], json!(true));
+
+    let message = core
+        .events()
+        .iter()
+        .find(|event| event["method"] == json!("agent.message"))
+        .expect("应发 agent.message");
+    assert_eq!(message["params"]["run_id"], json!(run_id));
+    assert_eq!(message["params"]["seq"], json!(1));
+    assert_eq!(message["params"]["from"], json!("user"));
+
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    let bodies = upstream.bodies();
+    assert!(bodies.len() >= 2, "应有工具结果后的第二轮模型请求");
+    assert!(
+        bodies[1].contains("补充：顺便说明入口"),
+        "第二轮请求应包含 agent.send 的正文：{}",
+        bodies[1]
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
 #[test]
 fn lead_model_spawns_and_waits_for_child() {
     let data = TempDataDir::new("agent-orchestration");
