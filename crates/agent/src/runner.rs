@@ -38,7 +38,7 @@ use crate::error::AgentError;
 use crate::event::{RunEventSink, StepPhase};
 use crate::message;
 use crate::permission::{PermissionGate, Ruling, ToolCall};
-use crate::registry::{ToolContext, ToolRegistry};
+use crate::registry::{ToolContext, ToolOutcome, ToolRegistry};
 use ai_ide_protocol::dto::{ChatMessage, ChatRole, ChatToolCall, ToolSpec};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -504,7 +504,7 @@ impl<'a> AgentLoop<'a> {
                 if let Some(counter) = self.progress {
                     counter.store(state.steps, Ordering::SeqCst);
                 }
-                match self.registry.dispatch(ctx, &call.name, &call.arguments) {
+                match dispatch_tool(self.registry, ctx, &call.name, &call.arguments) {
                     Ok(outcome) => {
                         if let Some(events) = self.events {
                             events.tool_result(
@@ -632,6 +632,25 @@ fn write_target(name: &str, arguments: &str, ctx: &ToolContext<'_>) -> Option<Pa
 /// 从「工具名 + 参数」抽出闸门判定要的三样：工具名、目标路径、命令内容。
 ///
 /// 纯读取参数、不碰磁盘：路径是否越界、命令是否高危，全交给闸门判。
+/// 工具执行是同步的（读盘 / 跑命令），直接放在 async 任务里会占住一个 worker。
+///
+/// P2-01：多线程 runtime 下用 `block_in_place` 把当前 worker 让出来；`current_thread`
+/// 运行时（单测常见）不能调用它，否则 panic，所以按 flavor 分流。真正的执行池与
+/// 并发压测仍留 P2-01 的后续评估，这里先把「同步工具拖死并行 run」的已知风险降下来。
+fn dispatch_tool(
+    registry: &ToolRegistry,
+    ctx: &ToolContext<'_>,
+    name: &str,
+    arguments: &str,
+) -> Result<ToolOutcome, AgentError> {
+    let flavor = tokio::runtime::Handle::current().runtime_flavor();
+    if flavor == tokio::runtime::RuntimeFlavor::MultiThread {
+        tokio::task::block_in_place(|| registry.dispatch(ctx, name, arguments))
+    } else {
+        registry.dispatch(ctx, name, arguments)
+    }
+}
+
 fn gate_call<'a>(name: &'a str, args: &'a Value) -> ToolCall<'a> {
     let mut probe = ToolCall::new(name).args_json(args.to_string());
     if let Some(path) = args.get("path").and_then(Value::as_str) {
@@ -663,6 +682,7 @@ fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::registry::Tool;
     use crate::registry::ToolRegistry;
     use crate::testing::Sandbox;
     use std::collections::VecDeque;
@@ -802,6 +822,59 @@ mod tests {
         assert_eq!(request.messages.len(), 2);
         assert_eq!(request.messages[1].content, "补充：先看 README");
         assert!(inbox.lock().expect("inbox 锁").is_empty(), "注入后应清空");
+    }
+
+    struct SlowTool;
+
+    impl Tool for SlowTool {
+        fn name(&self) -> &str {
+            "slow"
+        }
+        fn description(&self) -> &str {
+            "阻塞 120ms 的测试工具"
+        }
+        fn parameters(&self) -> Value {
+            serde_json::json!({"type": "object", "properties": {}})
+        }
+        fn call(&self, _ctx: &ToolContext<'_>, _args: &Value) -> Result<ToolOutcome, AgentError> {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            Ok(ToolOutcome::new("slow ok"))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn slow_tool_does_not_starve_other_tasks() {
+        let sandbox = Sandbox::new("loop-slow-tool");
+        let registry = ToolRegistry::core().with_tool(Box::new(SlowTool));
+        let model = Scripted::new(vec![
+            Ok(TurnReply::with_tool_calls(
+                "",
+                vec![call("c1", "slow", "{}")],
+            )),
+            Ok(TurnReply::text_only("done")),
+        ]);
+        let ticks = std::sync::Arc::new(AtomicU32::new(0));
+        let ticker = {
+            let ticks = std::sync::Arc::clone(&ticks);
+            tokio::spawn(async move {
+                loop {
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+        };
+
+        let outcome = AgentLoop::new(&model, &registry)
+            .run(&sandbox.ctx(), vec![message::user_message("跑慢工具")])
+            .await
+            .expect("循环应完成");
+        ticker.abort();
+
+        assert!(outcome.is_complete());
+        assert!(
+            ticks.load(Ordering::SeqCst) > 0,
+            "同步工具阻塞时，其它 async 任务仍应被调度"
+        );
     }
 
     #[tokio::test]
