@@ -393,7 +393,7 @@ impl<'a> AgentLoop<'a> {
 
             // P2-02：一批全是只读工具时并行跑（最多 3 个），结果仍按原顺序回填。
             // 只处理「整批都合格」的情况；混入写工具/需要审批/超步数就退回顺序路径。
-            let batch_ok = (2..=3).contains(&reply.tool_calls.len())
+            let batch_ok = reply.tool_calls.len() >= 2
                 && state.steps + reply.tool_calls.len() as u32 <= self.limits.max_steps
                 && reply
                     .tool_calls
@@ -423,26 +423,26 @@ impl<'a> AgentLoop<'a> {
                     }
                     let outcomes: Vec<Result<ToolOutcome, AgentError>> =
                         std::thread::scope(|scope| {
-                            let handles: Vec<_> = reply
-                                .tool_calls
-                                .iter()
-                                .map(|call| {
-                                    scope.spawn(|| {
-                                        self.registry.dispatch(ctx, &call.name, &call.arguments)
+                            let mut all = Vec::with_capacity(reply.tool_calls.len());
+                            for chunk in reply.tool_calls.chunks(3) {
+                                let handles: Vec<_> = chunk
+                                    .iter()
+                                    .map(|call| {
+                                        scope.spawn(|| {
+                                            self.registry.dispatch(ctx, &call.name, &call.arguments)
+                                        })
                                     })
-                                })
-                                .collect();
-                            handles
-                                .into_iter()
-                                .map(|handle| {
+                                    .collect();
+                                all.extend(handles.into_iter().map(|handle| {
                                     handle.join().unwrap_or_else(|_| {
                                         Err(AgentError::ToolFailed {
                                             tool: "read-batch".to_string(),
                                             message: "并行工具线程 panic".to_string(),
                                         })
                                     })
-                                })
-                                .collect()
+                                }));
+                            }
+                            all
                         });
 
                     state.steps += reply.tool_calls.len() as u32;
@@ -1009,11 +1009,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn three_read_tools_run_in_parallel_and_keep_result_order() {
+    async fn five_read_tools_run_in_parallel_and_keep_result_order() {
         let sandbox = Sandbox::new("loop-parallel-reads");
-        sandbox.write("a.txt", "alpha\n");
-        sandbox.write("b.txt", "beta\n");
-        sandbox.write("c.txt", "gamma\n");
+        for (name, text) in [
+            ("a.txt", "alpha\n"),
+            ("b.txt", "beta\n"),
+            ("c.txt", "gamma\n"),
+            ("d.txt", "delta\n"),
+            ("e.txt", "epsilon\n"),
+        ] {
+            sandbox.write(name, text);
+        }
         let registry = ToolRegistry::core();
         let model = Scripted::new(vec![
             Ok(TurnReply::with_tool_calls(
@@ -1022,6 +1028,8 @@ mod tests {
                     call("c1", "read", r#"{"path":"a.txt"}"#),
                     call("c2", "read", r#"{"path":"b.txt"}"#),
                     call("c3", "read", r#"{"path":"c.txt"}"#),
+                    call("c4", "read", r#"{"path":"d.txt"}"#),
+                    call("c5", "read", r#"{"path":"e.txt"}"#),
                 ],
             )),
             Ok(TurnReply::text_only("看完")),
@@ -1050,11 +1058,11 @@ mod tests {
                 .iter()
                 .map(|(id, _)| id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["c1", "c2", "c3"],
+            vec!["c1", "c2", "c3", "c4", "c5"],
             "并行结果必须按原顺序回填"
         );
         assert!(tool_messages[0].1.contains("alpha"));
-        assert!(tool_messages[2].1.contains("gamma"));
+        assert!(tool_messages[4].1.contains("epsilon"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
