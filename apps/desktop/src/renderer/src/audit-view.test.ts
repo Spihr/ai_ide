@@ -12,7 +12,10 @@ import type { AuditEventView } from '@ai-ide/shared-types'
 import {
   AUDIT_KIND_FILTERS,
   auditKindLabel,
+  hookAuditFacts,
+  hookAuditLine,
   isDeniedDecision,
+  isHookDenied,
   pluginAuditFacts,
   pluginAuditLine
 } from './audit-view'
@@ -36,6 +39,7 @@ describe('kind 标签', () => {
     expect(auditKindLabel('plugin.lifecycle')).toBe('插件生命周期')
     expect(auditKindLabel('plugin.host_call')).toBe('插件宿主调用')
     expect(auditKindLabel('session.created')).toBe('会话创建')
+    expect(auditKindLabel('agent.hook')).toBe('Hook 拦截')
   })
 
   it('未收录的 kind 原样显示：新 kind 不该在界面上变成空白行', () => {
@@ -173,7 +177,35 @@ describe('类别过滤器', () => {
     expect(AUDIT_KIND_FILTERS.map((item) => item.kind)).toEqual([
       null,
       'plugin.capability_changed',
-      'plugin.call'
+      'plugin.call',
+      'agent.hook'
     ])
+  })
+})
+
+describe('hook 审计', () => {
+  it('把 phase/tool/ok/reason 展开成可读的第二行', () => {
+    const item = event('agent.hook', {
+      phase: 'pre',
+      tool: 'read',
+      ok: false,
+      detail: 'hook says no'
+    })
+    expect(hookAuditFacts(item)).toEqual({
+      phase: 'pre',
+      tool: 'read',
+      ok: false,
+      reason: 'hook says no'
+    })
+    expect(hookAuditLine(item)).toBe('pre · read · 拒绝 · hook says no')
+    expect(isHookDenied(item)).toBe(true)
+  })
+
+  it('缺字段只拼存在部分，非 hook 事件返回 null', () => {
+    const item = event('agent.hook', { phase: 'post' })
+    expect(hookAuditLine(item)).toBe('post')
+    expect(isHookDenied(item)).toBe(false)
+    expect(hookAuditFacts(event('plugin.call', {}))).toBeNull()
+    expect(hookAuditLine(event('session.created', {}))).toBeNull()
   })
 })

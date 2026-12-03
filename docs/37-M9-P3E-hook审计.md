@@ -13,6 +13,7 @@
 | 会话关联 | 有会话时写 `session_id`；`audit.list {session_id}` 能按会话查 |
 | 落库 | `RunEvents::hook` 异步写 `store.record_audit`，失败只打 tracing warn，不阻塞运行 |
 | 测试 | `hook_denial_is_written_to_audit`：Node pre hook 拒绝 read，轮询 `audit.list` 直到 `agent.hook` 出现，断言 phase/tool/ok/reason |
+| UI | 会话审计面板新增「Hook 拦截」标签/筛选；行内展开 `pre · read · 拒绝 · 原因`，`ok=false` 标红（`hookAuditLine` / `isHookDenied`） |
 
 ## 2. 验证
 
@@ -22,10 +23,10 @@
 | `cargo test -p ai-ide-core --lib` | 245 passed |
 | `cargo test -p ai-ide-agent --lib` | 169 passed |
 | `cargo fmt --check` / `cargo clippy -D warnings` | 通过 / 0 error |
+| `pnpm typecheck` / `pnpm lint` / `pnpm test` | 通过 / 通过 / **710 passed** |
 
 ## 3. 未做
 
-- **审计 UI**：`audit.list` 已有数据，但团队详情/审计面板还没专门展示 `agent.hook`。
 - **pre allow 不留痕**：只记拒绝/失败，成功放行不写，避免每工具一条噪音。
 - **hook `ask`**：仍按拒绝，没有审批通道。
 - **hook 超时杀树**：仍只 kill 直接子进程。

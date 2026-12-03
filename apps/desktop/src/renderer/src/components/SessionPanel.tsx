@@ -17,7 +17,9 @@ import { useAi } from '../ai-store'
 import {
   AUDIT_KIND_FILTERS,
   auditKindLabel,
+  hookAuditLine,
   isDeniedDecision,
+  isHookDenied,
   pluginAuditLine
 } from '../audit-view'
 import {
@@ -512,8 +514,8 @@ export function SessionPanel(): React.JSX.Element {
                 </li>
               ) : (
                 state.audit.map((event) => {
-                  const line = pluginAuditLine(event)
-                  const denied = isDeniedDecision(event)
+                  const line = pluginAuditLine(event) ?? hookAuditLine(event)
+                  const denied = isDeniedDecision(event) || isHookDenied(event)
                   return (
                     <li
                       key={event.event_id}

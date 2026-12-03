@@ -22,7 +22,8 @@ const KIND_LABELS: Record<string, string> = {
   'session.created': '会话创建',
   'session.deleted': '会话删除',
   'session.exported': '会话导出',
-  'session.forked': '会话分叉'
+  'session.forked': '会话分叉',
+  'agent.hook': 'Hook 拦截'
 }
 
 export function auditKindLabel(kind: string): string {
@@ -106,5 +107,42 @@ export function isDeniedDecision(event: AuditEventView): boolean {
 export const AUDIT_KIND_FILTERS: ReadonlyArray<{ kind: string | null; label: string }> = [
   { kind: null, label: '全部' },
   { kind: 'plugin.capability_changed', label: '能力变更' },
-  { kind: 'plugin.call', label: '插件调用' }
+  { kind: 'plugin.call', label: '插件调用' },
+  { kind: 'agent.hook', label: 'Hook 拦截' }
 ]
+
+/** 一行 `agent.hook` 审计里能展开的字段。 */
+export interface HookAuditFacts {
+  phase: string | null
+  tool: string | null
+  ok: boolean | null
+  reason: string | null
+}
+
+export function hookAuditFacts(event: AuditEventView): HookAuditFacts | null {
+  if (event.kind !== 'agent.hook') return null
+  const detail = (event.detail ?? {}) as Record<string, unknown>
+  return {
+    phase: text(detail.phase),
+    tool: text(detail.tool),
+    ok: typeof detail.ok === 'boolean' ? detail.ok : null,
+    reason: text(detail.detail)
+  }
+}
+
+/** 「pre · read · 拒绝 · hook says no」；缺字段只拼存在的部分。 */
+export function hookAuditLine(event: AuditEventView): string | null {
+  const facts = hookAuditFacts(event)
+  if (facts === null) return null
+  const parts: string[] = []
+  if (facts.phase !== null) parts.push(facts.phase)
+  if (facts.tool !== null) parts.push(facts.tool)
+  if (facts.ok !== null) parts.push(facts.ok ? '放行' : '拒绝')
+  if (facts.reason !== null) parts.push(facts.reason)
+  return parts.length === 0 ? null : parts.join(' · ')
+}
+
+/** hook 拒绝/失败用红行标出；只看 `ok === false`，不猜文本。 */
+export function isHookDenied(event: AuditEventView): boolean {
+  return hookAuditFacts(event)?.ok === false
+}
