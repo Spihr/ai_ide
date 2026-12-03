@@ -751,6 +751,49 @@ fn plan_profile_writes_todo_and_emits_agent_plan() {
     assert_eq!(persisted[0]["title"], json!("读入口"));
     assert_eq!(persisted[0]["status"], json!("in_progress"));
 
+    // P3-01：计划也要在重启后回读。
+    drop(core);
+    let mut restarted = Core::spawn(&data.root);
+    let after = restarted.ok("agent.get", json!({ "run_id": run_id }));
+    let persisted_after = after["run"]["plan"].as_array().expect("plan after restart");
+    assert_eq!(persisted_after.len(), 2);
+    assert_eq!(persisted_after[1]["title"], json!("写总结"));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+/// P3-01：内核重启后，运行树仍能从库里恢复（父 + 子 + 状态）。
+#[test]
+fn run_tree_survives_core_restart() {
+    let data = TempDataDir::new("agent-restart");
+    let workspace = unique_temp_dir("ai-ide-agent-restart", "ws");
+    let upstream = MockProvider::start_orchestration();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "重启前上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let started = start_agent_with_profile(&mut core, &provider_id, "lead", "重启前跑一次");
+    let parent = started["run_id"].as_str().expect("parent").to_string();
+    let finished = wait_finished_for(&mut core, &parent);
+    assert_eq!(finished["status"], json!("completed"));
+
+    // 内核重启：同一个数据目录、新进程。
+    drop(core);
+    let mut restarted = Core::spawn(&data.root);
+    let got = restarted.ok("agent.get", json!({ "run_id": parent }));
+    assert_eq!(got["run"]["status"], json!("completed"));
+    assert_eq!(got["run"]["goal"], json!("重启前跑一次"));
+    let children = got["children"].as_array().expect("children");
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0]["parent_run_id"], json!(parent));
+    assert_eq!(children[0]["status"], json!("completed"));
+
+    let runs = restarted.ok("agent.list", json!({ "limit": 20 }));
+    assert!(runs["runs"].as_array().expect("runs").len() >= 2);
+
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
