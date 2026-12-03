@@ -390,6 +390,125 @@ impl<'a> AgentLoop<'a> {
 
             let mut results: Vec<ChatMessage> = Vec::with_capacity(reply.tool_calls.len());
             let mut handled = 0usize;
+
+            // P2-02：一批全是只读工具时并行跑（最多 3 个），结果仍按原顺序回填。
+            // 只处理「整批都合格」的情况；混入写工具/需要审批/超步数就退回顺序路径。
+            let batch_ok = (2..=3).contains(&reply.tool_calls.len())
+                && state.steps + reply.tool_calls.len() as u32 <= self.limits.max_steps
+                && reply
+                    .tool_calls
+                    .iter()
+                    .all(|call| is_parallel_read(&call.name));
+            if batch_ok {
+                let mut gate_ok = true;
+                if let Some(gate) = self.gate {
+                    for call in &reply.tool_calls {
+                        let Some(args) = gate_arguments(&call.arguments) else {
+                            gate_ok = false;
+                            break;
+                        };
+                        let probe = gate_call(&call.name, &args);
+                        if !matches!(gate.ruling(ctx, &probe), Ruling::Allow) {
+                            gate_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if gate_ok {
+                    let started = Instant::now();
+                    for call in &reply.tool_calls {
+                        if let Some(events) = self.events {
+                            events.tool_call(&call.id, &call.name, &call.arguments);
+                        }
+                    }
+                    let outcomes: Vec<Result<ToolOutcome, AgentError>> =
+                        std::thread::scope(|scope| {
+                            let handles: Vec<_> = reply
+                                .tool_calls
+                                .iter()
+                                .map(|call| {
+                                    scope.spawn(|| {
+                                        self.registry.dispatch(ctx, &call.name, &call.arguments)
+                                    })
+                                })
+                                .collect();
+                            handles
+                                .into_iter()
+                                .map(|handle| {
+                                    handle.join().unwrap_or_else(|_| {
+                                        Err(AgentError::ToolFailed {
+                                            tool: "read-batch".to_string(),
+                                            message: "并行工具线程 panic".to_string(),
+                                        })
+                                    })
+                                })
+                                .collect()
+                        });
+
+                    state.steps += reply.tool_calls.len() as u32;
+                    if let Some(counter) = self.progress {
+                        counter.store(state.steps, Ordering::SeqCst);
+                    }
+                    let mut fatal = None;
+                    for (call, outcome) in reply.tool_calls.iter().zip(outcomes) {
+                        match outcome {
+                            Ok(outcome) => {
+                                if let Some(events) = self.events {
+                                    events.tool_result(
+                                        &call.id,
+                                        &call.name,
+                                        true,
+                                        &outcome.content,
+                                        started.elapsed(),
+                                        None,
+                                    );
+                                }
+                                results.push(outcome.into_message(&call.id));
+                            }
+                            Err(err) if err.is_fatal() => {
+                                if let Some(events) = self.events {
+                                    events.tool_result(
+                                        &call.id,
+                                        &call.name,
+                                        false,
+                                        &err.to_string(),
+                                        started.elapsed(),
+                                        Some(err.code().as_i32()),
+                                    );
+                                }
+                                fatal = Some(err);
+                                break;
+                            }
+                            Err(err) => {
+                                let reason = err.to_string();
+                                if let Some(events) = self.events {
+                                    events.tool_result(
+                                        &call.id,
+                                        &call.name,
+                                        false,
+                                        &reason,
+                                        started.elapsed(),
+                                        Some(err.code().as_i32()),
+                                    );
+                                }
+                                state
+                                    .assistant_errors
+                                    .push(format!("{}: {reason}", call.name));
+                                results.push(message::tool_error_message(
+                                    &call.id, &call.name, &reason,
+                                ));
+                            }
+                        }
+                    }
+                    if let Some(err) = fatal {
+                        state.messages.append(&mut results);
+                        return Err(err);
+                    }
+                    state.messages.append(&mut results);
+                    continue;
+                }
+            }
+
             for call in &reply.tool_calls {
                 if state.steps >= self.limits.max_steps {
                     break;
@@ -637,6 +756,11 @@ fn write_target(name: &str, arguments: &str, ctx: &ToolContext<'_>) -> Option<Pa
 /// P2-01：多线程 runtime 下用 `block_in_place` 把当前 worker 让出来；`current_thread`
 /// 运行时（单测常见）不能调用它，否则 panic，所以按 flavor 分流。真正的执行池与
 /// 并发压测仍留 P2-01 的后续评估，这里先把「同步工具拖死并行 run」的已知风险降下来。
+/// P2-02：可并行执行的只读工具。
+fn is_parallel_read(name: &str) -> bool {
+    matches!(name, "read" | "list" | "grep")
+}
+
 fn dispatch_tool(
     registry: &ToolRegistry,
     ctx: &ToolContext<'_>,
@@ -875,6 +999,55 @@ mod tests {
             ticks.load(Ordering::SeqCst) > 0,
             "同步工具阻塞时，其它 async 任务仍应被调度"
         );
+    }
+
+    #[tokio::test]
+    async fn three_read_tools_run_in_parallel_and_keep_result_order() {
+        let sandbox = Sandbox::new("loop-parallel-reads");
+        sandbox.write("a.txt", "alpha\n");
+        sandbox.write("b.txt", "beta\n");
+        sandbox.write("c.txt", "gamma\n");
+        let registry = ToolRegistry::core();
+        let model = Scripted::new(vec![
+            Ok(TurnReply::with_tool_calls(
+                "",
+                vec![
+                    call("c1", "read", r#"{"path":"a.txt"}"#),
+                    call("c2", "read", r#"{"path":"b.txt"}"#),
+                    call("c3", "read", r#"{"path":"c.txt"}"#),
+                ],
+            )),
+            Ok(TurnReply::text_only("看完")),
+        ]);
+
+        let outcome = AgentLoop::new(&model, &registry)
+            .run(&sandbox.ctx(), vec![message::user_message("读三个文件")])
+            .await
+            .expect("循环应完成");
+        assert!(outcome.is_complete());
+
+        let tool_messages: Vec<_> = model
+            .last_request()
+            .messages
+            .iter()
+            .filter(|message| message.role == ChatRole::Tool)
+            .map(|message| {
+                (
+                    message.tool_call_id.clone().unwrap_or_default(),
+                    message.content.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            tool_messages
+                .iter()
+                .map(|(id, _)| id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["c1", "c2", "c3"],
+            "并行结果必须按原顺序回填"
+        );
+        assert!(tool_messages[0].1.contains("alpha"));
+        assert!(tool_messages[2].1.contains("gamma"));
     }
 
     #[tokio::test]
