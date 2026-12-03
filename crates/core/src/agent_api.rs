@@ -82,6 +82,14 @@ pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// 有它，用户按「停止」之后不必再等满超时才收手。
 const CANCEL_POLL: Duration = Duration::from_millis(200);
 
+/// P3 epic 第一刀：工作区规则文件（只读注入，不参与工具执行）。
+///
+/// 只认根目录：`AGENTS.md` 优先，其次 `.aiide/rules.md`，兼容 `CLAUDE.md`；
+/// 单文件 32 KiB、合计 48 KiB 封顶，避免把仓库规则变成新的上下文炸弹。
+const RULE_FILES: &[&str] = &["AGENTS.md", ".aiide/rules.md", "CLAUDE.md"];
+const RULE_FILE_CAP: usize = 32 * 1024;
+const RULE_TOTAL_CAP: usize = 48 * 1024;
+
 /// P1 并发闸门（2026-12-01 拍板 8/4/2）。
 const MAX_LIVE_RUNS: usize = 8;
 const MAX_CHILDREN_PER_RUN: usize = 4;
@@ -582,6 +590,47 @@ fn store_error_object(err: StoreError) -> ErrorObject {
 /// 也不要在每轮启动时为一个近似值做一次全量编码。精确计费仍由上游 `usage` 回传。
 const HISTORY_CHAR_BUDGET: usize = 48_000;
 
+/// 读工作区根目录规则文件并包成一条 system 消息（P3 epic 第一刀）。
+///
+/// 只读、不执行；所有文件都按字节截断到单文件上限，合计再截一次。空文件 /
+/// 不存在的文件直接跳过；一个都没有就返回 `None`，不制造空的 `<rules>`。
+fn load_rules(root: &std::path::Path) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut total = 0usize;
+    for name in RULE_FILES {
+        let path = root.join(name);
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let take = bytes.len().min(RULE_FILE_CAP);
+        let text = String::from_utf8_lossy(&bytes[..take]).trim().to_string();
+        if text.is_empty() {
+            continue;
+        }
+        let chunk = format!("### {name}\n{text}");
+        if total + chunk.len() > RULE_TOTAL_CAP {
+            let remaining = RULE_TOTAL_CAP.saturating_sub(total);
+            if remaining == 0 {
+                break;
+            }
+            parts.push(chunk.chars().take(remaining).collect::<String>());
+            break;
+        }
+        total += chunk.len();
+        parts.push(chunk);
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "<rules>\n以下是工作区作者提供的规则，按优先级从高到低；与系统提示冲突时以系统提示的安全边界为准。\n{}\n</rules>",
+        parts.join("\n\n")
+    ))
+}
+
 /// 读最近一段会话历史，供 Agent 续聊。
 ///
 /// 只取 `is_subagent = false` 的消息：子 Agent 的中间步骤不回灌主上下文。
@@ -825,6 +874,18 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         tool_calls: Vec::new(),
         tool_call_id: None,
     }];
+    // P3 epic：工作区规则只读注入，放在角色提示之后、引用之前。
+    if let Some(workspace) = &workspace {
+        if let Some(rules) = load_rules(&workspace.root) {
+            messages.push(ChatMessage {
+                role: ChatRole::System,
+                content: rules,
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        }
+    }
     if let Some(injected) = injection {
         messages.push(ChatMessage {
             role: ChatRole::System,
@@ -2107,6 +2168,21 @@ mod tests {
                 inbox: Arc::new(Mutex::new(Vec::new())),
             },
         )
+    }
+
+    #[test]
+    fn rules_load_in_priority_order_and_skip_missing() {
+        let dir = std::env::temp_dir().join(format!("ai-ide-rules-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join(".aiide")).expect("建目录");
+        std::fs::write(dir.join("AGENTS.md"), "顶层规则").expect("写 AGENTS");
+        std::fs::write(dir.join(".aiide/rules.md"), "项目规则").expect("写 rules");
+        let rules = load_rules(&dir).expect("应读到规则");
+        let agents = rules.find("顶层规则").expect("AGENTS.md");
+        let project = rules.find("项目规则").expect(".aiide/rules.md");
+        assert!(agents < project, "AGENTS.md 应排在 .aiide/rules.md 前");
+        assert!(rules.contains("### AGENTS.md"));
+        assert!(!load_rules(&dir.join("missing")).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

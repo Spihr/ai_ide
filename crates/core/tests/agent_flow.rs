@@ -487,6 +487,7 @@ fn agent_run_persists_tool_call_and_result_pair() {
     let data = TempDataDir::new("agent-tools");
     let workspace = unique_temp_dir("ai-ide-agent-tools", "ws");
     std::fs::write(workspace.join("README.md"), "hello from mock\n").expect("写 README");
+    std::fs::write(workspace.join("AGENTS.md"), "RULES-MARKER 先读 README\n").expect("写规则");
     let upstream = MockProvider::start();
     let mut core = Core::spawn(&data.root);
     let provider_id = setup_provider_at(&mut core, &upstream.base_url, "脚本化上游");
@@ -536,6 +537,11 @@ fn agent_run_persists_tool_call_and_result_pair() {
     // 第二次模型请求必须带着 tool 结果回灌，而不是只把工具调用记在库里。
     let bodies = upstream.bodies();
     assert_eq!(bodies.len(), 2, "应发生两次模型请求");
+    assert!(
+        bodies[0].contains("RULES-MARKER"),
+        "首轮请求应注入 AGENTS.md：{}",
+        bodies[0]
+    );
     assert!(
         bodies[1].contains("\"role\":\"tool\""),
         "第二次请求应包含 tool 消息：{}",
