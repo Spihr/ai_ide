@@ -141,6 +141,10 @@ export interface AgentRun {
   plan?: AgentTask[]
   /** 运行产物（检查点 / diff / 报告）。 */
   artifacts?: AgentArtifact[]
+  /** 关联的长期目标（P4-01，仅本机运行对象保留）。 */
+  goalId?: string
+  /** 本次运行使用的技能（P4-01 自动续跑用）。 */
+  skillId?: string
   /** 用户已按「停止」，等内核的 `agent.finished` 收口。 */
   stopping: boolean
 }
@@ -328,7 +332,7 @@ export async function startRun(input: StartRunInput): Promise<boolean> {
         {
           runId: ack.run_id,
           agentId: 'lead',
-          profileId: 'lead',
+          profileId: input.profileId ?? 'lead',
           goal,
           status: 'running',
           outcome: null,
@@ -336,7 +340,9 @@ export async function startRun(input: StartRunInput): Promise<boolean> {
           steps: 0,
           tools: [],
           summary: null,
-          stopping: false
+          stopping: false,
+          goalId: input.goalId ?? undefined,
+          skillId: input.skillId ?? undefined
         }
       ],
       hint: null
