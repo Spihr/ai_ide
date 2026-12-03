@@ -29,7 +29,7 @@
 //! 并回填答复。没人答复（超时 / 运行被停止 / 通道断开）一律判拒——与
 //! `crates/agent` 的缺省策略一致，**绝不默认放行**。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -80,6 +80,11 @@ pub(crate) const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 /// 有它，用户按「停止」之后不必再等满超时才收手。
 const CANCEL_POLL: Duration = Duration::from_millis(200);
 
+/// P1 并发闸门（2026-12-01 拍板 8/4/2）。
+const MAX_LIVE_RUNS: usize = 8;
+const MAX_CHILDREN_PER_RUN: usize = 4;
+const MAX_RUN_DEPTH: u32 = 2;
+
 // 系统提示词在 `crates/agent/src/profile.rs` 的预设里；P1-03 起 `agent.start`
 // 直接取 `profile.system_prompt`，不再在 core 维护第二份。
 
@@ -105,6 +110,25 @@ struct RunEntry {
     cancelled: Arc<AtomicBool>,
     /// 上游请求侧的取消句柄（[`Provider::chat_stream`] 读它）。
     cancel: CancelToken,
+    /// 父 run；根运行为 `None`。
+    parent: Option<String>,
+    /// 直接子 run；`finish_run` 时从父的 `children` 里摘掉。
+    children: Vec<String>,
+    /// 树深度：根为 0，P1 上限 2。
+    depth: u32,
+}
+
+/// 登记运行失败的原因（P1-04）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegisterError {
+    /// `run_id` 已在途。
+    Busy,
+    /// 总并发超过 8。
+    RunLimit,
+    /// 单个父 run 的子 run 超过 4。
+    ChildrenLimit,
+    /// 深度超过 2。
+    DepthExceeded,
 }
 
 /// 一条等待用户裁决的询问。
@@ -129,16 +153,44 @@ impl AgentHub {
         Self::default()
     }
 
-    /// 登记一次新运行；返回 `false` 表示 `run_id` 已在途。
+    /// 登记一次新运行。
     ///
+    /// 并发闸门在这里一次判完：总在途 8、单父 4、深度 2（2026-12-01 拍板 8/4/2）。
     /// 不对外：句柄里的取消令牌是内核内部约定，暴露出去等于让别人能替循环做决定。
-    fn register_run(&self, run_id: &str, entry: RunEntry) -> bool {
+    fn register_run(
+        &self,
+        run_id: &str,
+        parent: Option<&str>,
+        depth: u32,
+        entry: RunEntry,
+    ) -> Result<(), RegisterError> {
         let mut runs = self.runs();
         if runs.contains_key(run_id) {
-            return false;
+            return Err(RegisterError::Busy);
+        }
+        if runs.len() >= MAX_LIVE_RUNS {
+            return Err(RegisterError::RunLimit);
+        }
+        if depth > MAX_RUN_DEPTH {
+            return Err(RegisterError::DepthExceeded);
+        }
+        if let Some(parent_id) = parent {
+            let parent_entry = runs.get(parent_id).ok_or(RegisterError::Busy)?;
+            // 深度由父推出来，不接受调用方自定义：否则「depth 写 1 的孙 run」会绕过上限。
+            if parent_entry.depth + 1 != depth {
+                return Err(RegisterError::DepthExceeded);
+            }
+            if parent_entry.children.len() >= MAX_CHILDREN_PER_RUN {
+                return Err(RegisterError::ChildrenLimit);
+            }
         }
         runs.insert(run_id.to_string(), entry);
-        true
+        if let Some(parent_id) = parent {
+            if let Some(parent_entry) = runs.get_mut(parent_id) {
+                parent_entry.children.push(run_id.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// 摘掉一次已结束的运行（幂等），并丢掉它名下尚未答复的询问。
@@ -146,18 +198,39 @@ impl AgentHub {
     /// 丢掉询问等于**判拒**：应答通道没了，闸门拿不到答复就按拒绝走——运行已经结束，
     /// 再放行一次工具调用没有意义。
     pub fn finish_run(&self, run_id: &str) {
-        self.runs().remove(run_id);
+        let mut runs = self.runs();
+        if let Some(entry) = runs.remove(run_id) {
+            if let Some(parent_id) = entry.parent.as_deref() {
+                if let Some(parent) = runs.get_mut(parent_id) {
+                    parent.children.retain(|child| child != run_id);
+                }
+            }
+        }
+        drop(runs);
         let mut approvals = self.approvals();
         approvals.retain(|_, pending| pending.run_id != run_id);
     }
 
     /// 请求停止一次运行；返回停止前已完成的步数，未命中返回 `None`。
+    ///
+    /// P1-04 起是**树级**：先取消整棵子树（子 run 先停，父的 `wait_agent` 才能
+    /// 及时收到结果），再返回根 run 的步数。
     pub fn cancel(&self, run_id: &str) -> Option<u32> {
         let runs = self.runs();
-        let entry = runs.get(run_id)?;
-        entry.cancelled.store(true, Ordering::SeqCst);
-        entry.cancel.cancel();
-        Some(entry.steps.load(Ordering::SeqCst))
+        let root_steps = runs.get(run_id)?.steps.load(Ordering::SeqCst);
+        let mut stack = vec![run_id.to_string()];
+        let mut seen = HashSet::new();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(entry) = runs.get(&id) {
+                entry.cancelled.store(true, Ordering::SeqCst);
+                entry.cancel.cancel();
+                stack.extend(entry.children.iter().cloned());
+            }
+        }
+        Some(root_steps)
     }
 
     /// 该运行是否已被请求停止。
@@ -647,15 +720,25 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
     let steps = Arc::new(AtomicU32::new(0));
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel = CancelToken::new();
-    if !hub.register_run(
-        &run_id,
-        RunEntry {
-            steps: Arc::clone(&steps),
-            cancelled: Arc::clone(&cancelled),
-            cancel: cancel.clone(),
-        },
-    ) {
-        let err = ErrorObject::internal("run_id 冲突，请重试");
+    let entry = RunEntry {
+        steps: Arc::clone(&steps),
+        cancelled: Arc::clone(&cancelled),
+        cancel: cancel.clone(),
+        parent: None,
+        children: Vec::new(),
+        depth: 0,
+    };
+    if let Err(reason) = hub.register_run(&run_id, None, 0, entry) {
+        let err = match reason {
+            RegisterError::RunLimit => ErrorObject::new(
+                ai_ide_protocol::error::ErrorCode::AGENT_RUN_LIMIT,
+                format!("在途 Agent 运行已达上限（{MAX_LIVE_RUNS}）"),
+            ),
+            RegisterError::Busy => ErrorObject::internal("run_id 冲突，请重试"),
+            RegisterError::ChildrenLimit | RegisterError::DepthExceeded => {
+                ErrorObject::internal("根运行不应触发子 run 限制")
+            }
+        };
         return peer.respond_error(&req.id, &err).await;
     }
 
@@ -1458,15 +1541,115 @@ mod tests {
         let run_id = "run-1".to_string();
         let steps = Arc::new(AtomicU32::new(0));
         let cancelled = Arc::new(AtomicBool::new(false));
-        assert!(hub.register_run(
-            &run_id,
-            RunEntry {
-                steps: Arc::clone(&steps),
-                cancelled: Arc::clone(&cancelled),
-                cancel: CancelToken::new(),
-            },
-        ));
+        assert!(hub
+            .register_run(
+                &run_id,
+                None,
+                0,
+                RunEntry {
+                    steps: Arc::clone(&steps),
+                    cancelled: Arc::clone(&cancelled),
+                    cancel: CancelToken::new(),
+                    parent: None,
+                    children: Vec::new(),
+                    depth: 0,
+                },
+            )
+            .is_ok());
         (run_id, steps, cancelled)
+    }
+
+    fn register_child(
+        hub: &Arc<AgentHub>,
+        id: &str,
+        parent: &str,
+        depth: u32,
+    ) -> Result<(), RegisterError> {
+        hub.register_run(
+            id,
+            Some(parent),
+            depth,
+            RunEntry {
+                steps: Arc::new(AtomicU32::new(0)),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                cancel: CancelToken::new(),
+                parent: Some(parent.to_string()),
+                children: Vec::new(),
+                depth,
+            },
+        )
+    }
+
+    #[test]
+    fn run_tree_enforces_depth_children_and_cancels_the_subtree() {
+        let hub = Arc::new(AgentHub::new());
+        let (root, _steps, _cancelled) = ctx_run(&hub);
+
+        assert!(register_child(&hub, "child-1", &root, 1).is_ok());
+        assert!(register_child(&hub, "grand-1", "child-1", 2).is_ok());
+        assert_eq!(
+            register_child(&hub, "too-deep", "grand-1", 3),
+            Err(RegisterError::DepthExceeded)
+        );
+
+        assert!(register_child(&hub, "child-2", &root, 1).is_ok());
+        assert!(register_child(&hub, "child-3", &root, 1).is_ok());
+        assert!(register_child(&hub, "child-4", &root, 1).is_ok());
+        assert_eq!(
+            register_child(&hub, "child-5", &root, 1),
+            Err(RegisterError::ChildrenLimit)
+        );
+
+        // 树级取消：根、子、孙一起停。
+        assert_eq!(hub.cancel(&root), Some(0));
+        for id in [&root, "child-1", "grand-1", "child-2"] {
+            assert!(hub.is_stopped(id), "{id} 应随根一起停");
+        }
+
+        // 子运行结束后从父的 children 里摘掉，不占名额。
+        hub.finish_run("child-1");
+        assert!(register_child(&hub, "child-5", &root, 1).is_ok());
+    }
+
+    #[test]
+    fn live_run_limit_is_eight_for_roots() {
+        let hub = Arc::new(AgentHub::new());
+        for index in 0..MAX_LIVE_RUNS {
+            let id = format!("root-{index}");
+            assert!(hub
+                .register_run(
+                    &id,
+                    None,
+                    0,
+                    RunEntry {
+                        steps: Arc::new(AtomicU32::new(0)),
+                        cancelled: Arc::new(AtomicBool::new(false)),
+                        cancel: CancelToken::new(),
+                        parent: None,
+                        children: Vec::new(),
+                        depth: 0,
+                    },
+                )
+                .is_ok());
+        }
+        assert_eq!(
+            hub.register_run(
+                "root-over",
+                None,
+                0,
+                RunEntry {
+                    steps: Arc::new(AtomicU32::new(0)),
+                    cancelled: Arc::new(AtomicBool::new(false)),
+                    cancel: CancelToken::new(),
+                    parent: None,
+                    children: Vec::new(),
+                    depth: 0,
+                },
+            ),
+            Err(RegisterError::RunLimit)
+        );
+        hub.finish_run("root-0");
+        assert_eq!(hub.live_count(), MAX_LIVE_RUNS - 1);
     }
 
     #[test]
