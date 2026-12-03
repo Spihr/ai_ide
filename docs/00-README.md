@@ -39,6 +39,7 @@
 | [34-M9-P3E-规则注入.md](./34-M9-P3E-规则注入.md) | M9 P3 epic 第一刀（2026-12-03）：AGENTS.md / .aiide/rules.md / CLAUDE.md 只读注入、预算与测试 |
 | [35-M9-P3E-技能.md](./35-M9-P3E-技能.md) | M9 P3 epic 第二刀（2026-12-03）：SKILL.md 发现、目录注入、use_skill 按需加载 |
 | [36-M9-P3E-hooks.md](./36-M9-P3E-hooks.md) | M9 P3 epic 第三刀（2026-12-03）：pre_tool_use hooks、fail closed、并行禁用与测试 |
+| [37-M9-P3E-hook审计.md](./37-M9-P3E-hook审计.md) | M9 P3 epic hooks（2026-12-03）：`agent.hook` 审计行、会话关联与端到端测试 |
 
 ## 实现状态（截至 2026-10-25）
 

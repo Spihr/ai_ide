@@ -42,4 +42,7 @@ pub trait RunEventSink: Send + Sync {
 
     /// 计划通过 `todo_write` 更新（P2-05）。默认空实现，旧 sink 不必改。
     fn plan(&self, _tasks: &[AgentTask]) {}
+
+    /// hook 拒绝/失败（P3 epic）。`phase` 为 `pre` / `post`，`ok` 表示 hook 本身是否成功。
+    fn hook(&self, _phase: &str, _tool: &str, _ok: bool, _detail: &str) {}
 }

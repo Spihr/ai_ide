@@ -14,6 +14,7 @@ use ai_ide_protocol::dto::{
     AgentToolResultEvent,
 };
 use ai_ide_protocol::methods;
+use ai_ide_store::{audit_kind, NewAuditEvent, Store};
 use serde_json::Value;
 use tokio::sync::mpsc::unbounded_channel;
 use tracing::warn;
@@ -30,6 +31,9 @@ pub struct RunEvents {
     seq: AtomicU64,
     /// 最近一次 `todo_write` 的计划；core 在运行结束后落 `plan_json`。
     plan: Arc<Mutex<Vec<AgentTask>>>,
+    /// hook 审计：拒绝/失败写 `audit` 表；库未就绪时只留 tracing。
+    store: Option<Store>,
+    session_id: Option<String>,
 }
 
 impl RunEvents {
@@ -45,7 +49,17 @@ impl RunEvents {
             run_id: run_id.into(),
             seq: AtomicU64::new(1),
             plan: Arc::new(Mutex::new(Vec::new())),
+            store: None,
+            session_id: None,
         }
+    }
+
+    /// 挂上审计库句柄；没有库时 hook 审计只写 tracing。
+    #[must_use]
+    pub fn with_store(mut self, store: Option<Store>, session_id: Option<String>) -> Self {
+        self.store = store;
+        self.session_id = session_id;
+        self
     }
 
     /// 共享计划句柄：调用方在运行结束后读取并落库。
@@ -140,6 +154,41 @@ impl RunEventSink for RunEvents {
             Ok(value) => self.emit(methods::event::AGENT_PLAN, value),
             Err(err) => warn!(run_id = %self.run_id, error = %err, "agent.plan 序列化失败"),
         }
+    }
+
+    fn hook(&self, phase: &str, tool: &str, ok: bool, detail: &str) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let session = self.session_id.clone();
+        let run_id = self.run_id.clone();
+        let phase = phase.to_string();
+        let tool = tool.to_string();
+        let detail = detail.to_string();
+        tokio::spawn(async move {
+            let mut event = NewAuditEvent::core(
+                audit_kind::AGENT_HOOK,
+                format!(
+                    "Agent hook {}（{}）：{}",
+                    phase,
+                    tool,
+                    if ok { "执行失败" } else { "拒绝" }
+                ),
+            )
+            .with_detail(serde_json::json!({
+                "run_id": run_id,
+                "phase": phase,
+                "tool": tool,
+                "ok": ok,
+                "detail": detail,
+            }));
+            if let Some(session) = session {
+                event = event.with_session(session);
+            }
+            if let Err(err) = store.record_audit(event).await {
+                warn!(error = %err, "hook 审计落库失败");
+            }
+        });
     }
 }
 

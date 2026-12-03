@@ -238,8 +238,11 @@ impl<'a> AgentLoop<'a> {
             return;
         };
         if let Err(err) = hooks.post_tool_use(&call.name, &call.arguments, ok, summary, code) {
-            // post hook 失败不能改已经发生的工具结果，只留日志。
+            // post hook 失败不能改已经发生的工具结果，只留日志与审计。
             warn!(tool = %call.name, error = %err, "post_tool_use hook 失败");
+            if let Some(events) = self.events {
+                events.hook("post", &call.name, false, &err.to_string());
+            }
         }
     }
 
@@ -648,6 +651,7 @@ impl<'a> AgentLoop<'a> {
                                 started.elapsed(),
                                 Some(err.code().as_i32()),
                             );
+                            events.hook("pre", &call.name, false, &reason);
                         }
                         state
                             .assistant_errors

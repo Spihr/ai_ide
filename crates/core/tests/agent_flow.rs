@@ -828,6 +828,65 @@ fn run_tree_survives_core_restart() {
 }
 
 /// P1-05 / P3-02：Lead 连续派两个 explore，再分别 wait，最后带两份摘要收尾。
+/// P3 epic：hook 拒绝要落审计表，而不只是 tracing。
+#[test]
+fn hook_denial_is_written_to_audit() {
+    let data = TempDataDir::new("agent-hook-audit");
+    let workspace = unique_temp_dir("ai-ide-agent-hook-audit", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from hook test\n").expect("写 README");
+    std::fs::create_dir_all(workspace.join(".aiide")).expect("建 .aiide");
+    let hook = serde_json::json!({
+        "pre_tool_use": [{
+            "command": "node",
+            "args": ["-e", "process.stdin.resume();process.stdin.on('end',()=>console.log(JSON.stringify({decision:'deny',reason:'hook says no'})))"],
+            "timeout_ms": 5000
+        }]
+    });
+    std::fs::write(workspace.join(".aiide/hooks.json"), hook.to_string()).expect("写 hooks");
+
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "hook 上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let started = start_agent(&mut core, &provider_id, None, "读 README");
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let session = started["session_id"].as_str().expect("session").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    let mut found = None;
+    for _ in 0..50 {
+        let listed = core.ok("audit.list", json!({ "session_id": session }));
+        if let Some(event) = listed["events"]
+            .as_array()
+            .expect("events")
+            .iter()
+            .find(|event| event["kind"] == json!("agent.hook"))
+        {
+            found = Some(event.clone());
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let event = found.expect("hook 拒绝应写入审计表");
+    assert!(event["summary"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("hook"));
+    assert_eq!(event["detail"]["phase"], json!("pre"));
+    assert_eq!(event["detail"]["tool"], json!("read"));
+    assert_eq!(event["detail"]["ok"], json!(false));
+    assert!(event["detail"]["detail"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("hook says no"));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");

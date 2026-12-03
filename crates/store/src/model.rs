@@ -465,6 +465,8 @@ pub mod audit_kind {
     pub const PLUGIN_COMMAND: &str = "plugin.command";
     /// 插件进程生命周期（P4 切片四）：`plugin.load` / `unload` / `reload`。
     pub const PLUGIN_LIFECYCLE: &str = "plugin.lifecycle";
+    /// Agent 工具 hook 拒绝/失败（P3 epic）。
+    pub const AGENT_HOOK: &str = "agent.hook";
 }
 
 /// 审计事件的发起方。

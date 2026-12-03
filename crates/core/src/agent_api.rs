@@ -1744,7 +1744,8 @@ async fn run_loop(
         Some(orchestrator) => tool_ctx.with_orchestrator(orchestrator),
         None => tool_ctx,
     };
-    let events = crate::agent_events::RunEvents::new(Arc::clone(&ctx.peer), &ctx.run_id);
+    let events = crate::agent_events::RunEvents::new(Arc::clone(&ctx.peer), &ctx.run_id)
+        .with_store(ctx.store.clone(), ctx.session_id.clone());
     let plan = events.plan_handle();
     let hooks = Hooks::load(&workspace.root);
     let mut runner = AgentLoop::new(model, &registry)
