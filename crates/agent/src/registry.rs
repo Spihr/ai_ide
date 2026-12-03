@@ -28,6 +28,8 @@ pub struct ToolContext<'a> {
     pub orchestrator: Option<&'a dyn Orchestrator>,
     /// 本次运行的取消旗标（P2-04）；长命令轮询它提前杀树。
     pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
+    /// 插件贡献的技能来源（P3 epic）；按前缀查 id。
+    pub skill_sources: Option<&'a [crate::skills::SkillSource]>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -39,7 +41,15 @@ impl<'a> ToolContext<'a> {
             workspace_id: &workspace.id,
             orchestrator: None,
             cancel: None,
+            skill_sources: None,
         }
+    }
+
+    /// 注入插件技能来源（P3 epic）。
+    #[must_use]
+    pub fn with_skill_sources(mut self, sources: &'a [crate::skills::SkillSource]) -> Self {
+        self.skill_sources = Some(sources);
+        self
     }
 
     /// 注入取消旗标（P2-04）。

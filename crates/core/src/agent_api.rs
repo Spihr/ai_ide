@@ -631,6 +631,45 @@ fn load_rules(root: &std::path::Path) -> Option<String> {
     ))
 }
 
+/// 从已安装插件账本收集技能目录（P3 epic）。
+///
+/// 清单的 `skills[]` 是包内相对目录，每个目录一份 `SKILL.md`。目录不存在或
+/// 空技能静默跳过：插件被删了不该让 Agent 起不来。
+async fn plugin_skill_sources(store: &Store) -> Vec<ai_ide_agent::skills::SkillSource> {
+    let Ok(plugins) = store.list_plugins().await else {
+        return Vec::new();
+    };
+    let mut sources = Vec::new();
+    for plugin in plugins {
+        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&plugin.manifest_json) else {
+            continue;
+        };
+        let Some(entries) = manifest.get("skills").and_then(serde_json::Value::as_array) else {
+            continue;
+        };
+        let dirs = entries
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|relative| {
+                let path = std::path::Path::new(relative);
+                !path.is_absolute()
+                    && path
+                        .components()
+                        .all(|part| matches!(part, std::path::Component::Normal(_)))
+            })
+            .map(|relative| std::path::PathBuf::from(&plugin.install_dir).join(relative))
+            .filter(|dir| dir.join("SKILL.md").is_file())
+            .collect::<Vec<_>>();
+        if !dirs.is_empty() {
+            sources.push(ai_ide_agent::skills::SkillSource {
+                prefix: format!("plugin__{}__", plugin.id),
+                dirs,
+            });
+        }
+    }
+    sources
+}
+
 /// 读最近一段会话历史，供 Agent 续聊。
 ///
 /// 只取 `is_subagent = false` 的消息：子 Agent 的中间步骤不回灌主上下文。
@@ -867,6 +906,10 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
     // 7) 组装首轮消息：角色提示 → 引用 → 会话历史 → 本次目标。
     //    先组装再落用户消息：历史超预算时请求当场失败，不会在库里留下一条
     //    「用户说了但 Agent 没跑」的重复消息。
+    let skill_sources = match state.store() {
+        Some(store) => plugin_skill_sources(store).await,
+        None => Vec::new(),
+    };
     let mut messages = vec![ChatMessage {
         role: ChatRole::System,
         content: profile.system_prompt.clone(),
@@ -887,7 +930,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         }
         // P3 epic：技能目录只给能调用 `use_skill` 的预设；正文按需加载。
         if profile.allows_tool("use_skill") {
-            let skills = ai_ide_agent::skills::discover(&workspace.root);
+            let skills = ai_ide_agent::skills::discover_all(&workspace.root, &skill_sources);
             let catalog = ai_ide_agent::skills::render_catalog(&skills);
             if !catalog.is_empty() {
                 messages.push(ChatMessage {
@@ -1739,7 +1782,13 @@ async fn run_loop(
         }
     };
 
-    let tool_ctx = ToolContext::new(workspace).with_cancel(ctx.cancelled.as_ref());
+    let skill_sources = match &ctx.store {
+        Some(store) => plugin_skill_sources(store).await,
+        None => Vec::new(),
+    };
+    let tool_ctx = ToolContext::new(workspace)
+        .with_cancel(ctx.cancelled.as_ref())
+        .with_skill_sources(&skill_sources);
     let tool_ctx = match orchestrator.as_ref() {
         Some(orchestrator) => tool_ctx.with_orchestrator(orchestrator),
         None => tool_ctx,

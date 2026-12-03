@@ -79,6 +79,9 @@ pub const MAX_VIEWS: usize = 8;
 /// 视图标题的字符数上限（`views[].title`）。
 pub const MAX_VIEW_TITLE_LEN: usize = 48;
 
+/// 一份清单最多声明几个技能目录（`skills[]`）。
+pub const MAX_SKILLS: usize = 16;
+
 /// 首版唯一允许的挂载位置（docs/24 §4.1 取舍 2）。
 ///
 /// 渲染端侧栏是固定枚举，动态视图只能挂到 `PluginPanel` 详情区做二级 tab；
@@ -184,6 +187,9 @@ pub struct Manifest {
     /// 逐字一致，老包的 `manifest_json` 不用迁移。
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ManifestView>,
+    /// 插件贡献的技能目录（包内相对路径，每个目录含 `SKILL.md`）。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
 }
 
 /// `skip_serializing_if` 用：`maxTokens` 不声明时不出现在序列化结果里。
@@ -392,6 +398,7 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
     let tools = parse_tools(obj, &mut errors);
     let commands = parse_commands(obj, &mut errors);
     let views = parse_views(obj, &mut errors);
+    let skills = string_array(obj, "skills", false, &mut errors).unwrap_or_default();
 
     // ---------- 第二段：语义 ----------
     if let Some(id) = id.as_deref() {
@@ -881,6 +888,30 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
         }
     }
 
+    let mut normalized_skills: Vec<String> = Vec::new();
+    if skills.len() > MAX_SKILLS {
+        errors.push(Violation::manifest(
+            "$.skills",
+            format!("skills 最多 {MAX_SKILLS} 条，收到 {} 条", skills.len()),
+        ));
+    }
+    for (index, raw) in skills.iter().enumerate() {
+        let path = format!("$.skills[{index}]");
+        match normalize_package_path(raw, "skills") {
+            Err(reason) => errors.push(Violation::manifest(path, reason)),
+            Ok(relative) => {
+                if !root.join(&relative).join("SKILL.md").is_file() {
+                    errors.push(Violation::manifest(
+                        path,
+                        format!("技能目录缺少 SKILL.md：{relative}"),
+                    ));
+                } else if !normalized_skills.contains(&relative) {
+                    normalized_skills.push(relative);
+                }
+            }
+        }
+    }
+
     if !errors.is_empty() {
         return Err(errors);
     }
@@ -901,6 +932,7 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
         max_tokens: max_tokens.unwrap_or(0),
         timeout_ms: timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
         views,
+        skills: normalized_skills,
     };
 
     Ok(ValidatedManifest {
@@ -1726,6 +1758,27 @@ mod tests {
                 "plugin__demo-hello__write_note".to_string()
             ]
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `skills[]` 指向包内技能目录时必须真有 `SKILL.md`，否则安装期拒载。
+    #[test]
+    fn skills_must_point_to_directories_with_skill_file() {
+        let root = temp_package("skills");
+        std::fs::create_dir_all(root.join("skills/review")).expect("技能目录");
+        std::fs::write(
+            root.join("skills/review/SKILL.md"),
+            "---\ndescription: 审查\n---\n正文\n",
+        )
+        .expect("写技能");
+        let mut raw = legal_manifest();
+        raw["skills"] = json!(["skills/review"]);
+        let validated = validate(&root, &raw).expect("合法技能目录");
+        assert_eq!(validated.manifest.skills, vec!["skills/review"]);
+
+        raw["skills"] = json!(["skills/missing"]);
+        let errors = validate(&root, &raw).expect_err("缺 SKILL.md 必须拒载");
+        assert!(errors.iter().any(|error| error.path == "$.skills[0]"));
         let _ = std::fs::remove_dir_all(&root);
     }
 

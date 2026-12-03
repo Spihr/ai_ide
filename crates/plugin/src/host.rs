@@ -1446,6 +1446,7 @@ mod tests {
             max_tokens: 0,
             timeout_ms: 30_000,
             views: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
