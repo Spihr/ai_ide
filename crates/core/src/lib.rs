@@ -52,6 +52,7 @@
 
 pub mod agent_api;
 pub mod agent_events;
+pub mod agent_tools;
 pub mod audit_api;
 pub mod checkpoint;
 pub mod checkpoint_api;

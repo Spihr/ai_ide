@@ -56,6 +56,7 @@ pub mod diff;
 pub mod error;
 pub mod event;
 pub mod message;
+pub mod orchestrator;
 pub mod permission;
 pub mod profile;
 pub mod registry;
@@ -67,6 +68,7 @@ pub(crate) mod testing;
 
 pub use error::AgentError;
 pub use event::{RunEventSink, StepPhase};
+pub use orchestrator::{ChildRun, Orchestrator};
 pub use permission::{
     ApprovalReply, ApprovalRequest, Decider, Grant, PermissionGate, Ruling, ToolCall,
     DEFAULT_APPROVAL_TIMEOUT,

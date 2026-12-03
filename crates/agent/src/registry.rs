@@ -6,6 +6,7 @@
 
 use crate::error::AgentError;
 use crate::message;
+use crate::orchestrator::Orchestrator;
 use crate::profile::ToolFilter;
 use crate::tools;
 use ai_ide_protocol::dto::{ChatMessage, ToolSpec};
@@ -23,6 +24,8 @@ pub struct ToolContext<'a> {
     pub root: &'a Path,
     /// 工作区句柄，用于回填协议 DTO。
     pub workspace_id: &'a str,
+    /// 编排能力；只有 `orchestrator` 预设的运行会注入。
+    pub orchestrator: Option<&'a dyn Orchestrator>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -32,7 +35,15 @@ impl<'a> ToolContext<'a> {
             guard: &workspace.guard,
             root: &workspace.root,
             workspace_id: &workspace.id,
+            orchestrator: None,
         }
+    }
+
+    /// 注入编排能力（P1-05）。
+    #[must_use]
+    pub fn with_orchestrator(mut self, orchestrator: &'a dyn Orchestrator) -> Self {
+        self.orchestrator = Some(orchestrator);
+        self
     }
 
     /// 把绝对路径折成「相对工作区根」的展示路径。

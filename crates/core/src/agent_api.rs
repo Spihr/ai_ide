@@ -31,13 +31,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use ai_ide_agent::{
-    AgentError, AgentLoop, AgentProfile, ApprovalReply, ApprovalRequest, Decider, ModelTurn,
-    PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason, ToolContext, ToolRegistry,
-    TurnReply, TurnRequest,
+    orchestrator::ChildRun, AgentError, AgentLoop, AgentProfile, ApprovalReply, ApprovalRequest,
+    Decider, ModelTurn, PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason,
+    ToolContext, ToolRegistry, TurnReply, TurnRequest,
 };
 use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
@@ -64,6 +64,7 @@ use crate::checkpoint::{CheckpointRecorder, CheckpointStore};
 use crate::context;
 use crate::dispatch::parse_params;
 use crate::llm_api::workspace_error;
+use crate::llm_runtime::LlmRuntime;
 use crate::mcp_manager::McpManager;
 use crate::peer::Peer;
 use crate::permission_api;
@@ -100,6 +101,11 @@ const MAX_RUN_DEPTH: u32 = 2;
 pub struct AgentHub {
     runs: Mutex<HashMap<String, RunEntry>>,
     approvals: Mutex<HashMap<String, PendingApproval>>,
+    /// 已结束子 run 的摘要（wait_agent 用）；保留到进程结束，重复 wait 也能拿到。
+    results: Mutex<HashMap<String, ChildResult>>,
+    results_cv: Condvar,
+    /// 每个 run 的待注入消息；与 `RunEntry.inbox` 是同一份队列。
+    inboxes: Mutex<HashMap<String, Arc<Mutex<Vec<String>>>>>,
 }
 
 /// 一次在途运行的句柄。
@@ -116,6 +122,20 @@ struct RunEntry {
     children: Vec<String>,
     /// 树深度：根为 0，P1 上限 2。
     depth: u32,
+    /// 身份与目标，供 `list_agents` 在没有库查询时也能给出可读摘要。
+    agent_id: String,
+    profile_id: String,
+    goal: String,
+    /// 下一轮边界要注入的消息（`send_message` / `agent.send`）。
+    inbox: Arc<Mutex<Vec<String>>>,
+}
+
+/// 已结束子 run 的摘要。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ChildResult {
+    pub(crate) status: String,
+    pub(crate) summary: Option<String>,
+    pub(crate) steps: u32,
 }
 
 /// 登记运行失败的原因（P1-04）。
@@ -184,7 +204,12 @@ impl AgentHub {
                 return Err(RegisterError::ChildrenLimit);
             }
         }
+        let inbox = Arc::clone(&entry.inbox);
         runs.insert(run_id.to_string(), entry);
+        self.inboxes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(run_id.to_string(), inbox);
         if let Some(parent_id) = parent {
             if let Some(parent_entry) = runs.get_mut(parent_id) {
                 parent_entry.children.push(run_id.to_string());
@@ -207,8 +232,86 @@ impl AgentHub {
             }
         }
         drop(runs);
+        self.inboxes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(run_id);
         let mut approvals = self.approvals();
         approvals.retain(|_, pending| pending.run_id != run_id);
+    }
+
+    /// 该运行在树中的深度；未注册返回 `None`。
+    pub(crate) fn depth_of(&self, run_id: &str) -> Option<u32> {
+        self.runs().get(run_id).map(|entry| entry.depth)
+    }
+
+    /// 直接子 run（只含在途的；已结束的摘要走 `results`）。
+    pub(crate) fn children_of(&self, parent: &str) -> Vec<ChildRun> {
+        let runs = self.runs();
+        runs.iter()
+            .filter(|(_, entry)| entry.parent.as_deref() == Some(parent))
+            .map(|(run_id, entry)| ChildRun {
+                run_id: run_id.clone(),
+                parent_run_id: entry.parent.clone(),
+                agent_id: entry.agent_id.clone(),
+                profile_id: entry.profile_id.clone(),
+                status: "running".to_string(),
+                goal: entry.goal.clone(),
+                summary: None,
+            })
+            .collect()
+    }
+
+    /// 给某个在途 run 投递一条消息；运行已结束返回 `false`。
+    pub(crate) fn push_message(&self, run_id: &str, text: &str) -> bool {
+        let inboxes = self.inboxes.lock().unwrap_or_else(|err| err.into_inner());
+        if let Some(inbox) = inboxes.get(run_id) {
+            inbox
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .push(text.to_string());
+            return true;
+        }
+        false
+    }
+
+    /// 子 run 收尾：先写结果再通知等待者，避免「通知到了、结果还没写」。
+    fn complete_run(&self, run_id: &str, status: &str, summary: Option<String>, steps: u32) {
+        self.results
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .insert(
+                run_id.to_string(),
+                ChildResult {
+                    status: status.to_string(),
+                    summary,
+                    steps,
+                },
+            );
+        self.results_cv.notify_all();
+    }
+
+    /// 等一个已结束 run 的摘要；超时返回 `None`。
+    pub(crate) fn wait_result(&self, run_id: &str, timeout: Duration) -> Option<ChildResult> {
+        let deadline = std::time::Instant::now() + timeout;
+        let mut results = self.results.lock().unwrap_or_else(|err| err.into_inner());
+        loop {
+            if let Some(result) = results.get(run_id) {
+                return Some(result.clone());
+            }
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, timed_out) = self
+                .results_cv
+                .wait_timeout(results, remaining)
+                .unwrap_or_else(|err| err.into_inner());
+            results = next;
+            if timed_out.timed_out() && results.get(run_id).is_none() {
+                return None;
+            }
+        }
     }
 
     /// 请求停止一次运行；返回停止前已完成的步数，未命中返回 `None`。
@@ -494,8 +597,11 @@ async fn persist_outcome(ctx: &RunCtx, outcome: &RunOutcome) {
     };
     let start = outcome.messages.len().saturating_sub(outcome.appended);
     for message in &outcome.messages[start..] {
-        let mut new =
-            NewMessage::from_chat(session, message).with_agent(&ctx.agent_id, &ctx.run_id, false);
+        let mut new = NewMessage::from_chat(session, message).with_agent(
+            &ctx.agent_id,
+            &ctx.run_id,
+            ctx.is_subagent,
+        );
         if message.role == ChatRole::Assistant {
             new = new.with_model_ref(ctx.model_ref.clone());
         }
@@ -720,6 +826,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
     let steps = Arc::new(AtomicU32::new(0));
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel = CancelToken::new();
+    let inbox = Arc::new(Mutex::new(Vec::new()));
     let entry = RunEntry {
         steps: Arc::clone(&steps),
         cancelled: Arc::clone(&cancelled),
@@ -727,6 +834,10 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         parent: None,
         children: Vec::new(),
         depth: 0,
+        agent_id: agent_id.clone(),
+        profile_id: profile_id.clone(),
+        goal: params.goal.clone(),
+        inbox: Arc::clone(&inbox),
     };
     if let Err(reason) = hub.register_run(&run_id, None, 0, entry) {
         let err = match reason {
@@ -775,6 +886,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         agent_id,
         profile_id,
         model_ref: model_ref.clone(),
+        llm: state.llm_handle(),
         mode: params.mode,
         session_id,
         limits: RunLimits::new(
@@ -786,6 +898,8 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         steps,
         cancelled,
         cancel,
+        inbox,
+        is_subagent: false,
         store,
         mcp: state.mcp().map(Arc::clone),
         plugins: Arc::clone(state.plugins()),
@@ -960,6 +1074,25 @@ pub async fn decide(peer: &Peer, state: &AppState, req: &Request) {
 // 运行任务
 // ---------------------------------------------------------------------------
 
+/// 创建子 run 需要的运行期句柄（P1-05）。
+///
+/// 不直接持有 `AppState`：`AppState` 只在请求期间借用，而子 run 在 `tokio::spawn`
+/// 之后才跑。这里只克隆真正需要的 `Arc` / `Store`，生命周期与进程一致。
+#[derive(Clone)]
+pub(crate) struct ChildSpawnContext {
+    pub peer: Arc<Peer>,
+    pub hub: Arc<AgentHub>,
+    pub store: Option<Store>,
+    pub mcp: Option<Arc<McpManager>>,
+    pub plugins: Arc<Host>,
+    pub llm: Arc<LlmRuntime>,
+    pub parent_run_id: String,
+    pub session_id: Option<String>,
+    pub workspace: Arc<Workspace>,
+    pub provider: Arc<dyn Provider>,
+    pub model_ref: ModelRef,
+}
+
 /// 一次运行的上下文：把「跑完要用的东西」打成一包，免得函数参数一排排。
 struct RunCtx {
     peer: Arc<Peer>,
@@ -970,6 +1103,8 @@ struct RunCtx {
     /// 本次运行的预设：提示词已用于首轮，工具裁剪 / 权限 / 上限在这里取。
     profile: AgentProfile,
     model_ref: ModelRef,
+    /// 子 run 覆盖模型时按 provider_id 重新取用（P1-05）。
+    llm: Arc<LlmRuntime>,
     mode: AgentMode,
     /// 原样回落：M4 还没有会话持久化，留作下一片切片的入口。
     session_id: Option<String>,
@@ -978,6 +1113,10 @@ struct RunCtx {
     steps: Arc<AtomicU32>,
     cancelled: Arc<AtomicBool>,
     cancel: CancelToken,
+    /// 下一轮边界注入的消息（`send_message` / `agent.send`）。
+    inbox: Arc<Mutex<Vec<String>>>,
+    /// 是否为子 Agent：持久化时标 `is_subagent = true`，不进入父会话历史。
+    is_subagent: bool,
     /// 会话库句柄：Agent 改文件前拍的检查点要记一条审计（M5 切片五）。
     /// 启动时库没连上就是 `None`，此时只是少一条审计，不影响运行。
     store: Option<Store>,
@@ -991,7 +1130,167 @@ struct RunCtx {
     plugins: Arc<Host>,
 }
 
-/// 跑完一次运行并把结果翻成 `agent.finished`。
+/// 创建一个子 run 并立即返回 id（P1-05）。
+///
+/// 注册与深度/子数/总并发判定是同步的，所以 `spawn` 能马上告诉模型 run_id；
+/// 落库与首轮模型调用在后台任务里做，不占住父 Agent 的工具调用。
+pub(crate) fn spawn_child(
+    context: &ChildSpawnContext,
+    profile_id: &str,
+    goal: &str,
+) -> Result<String, AgentError> {
+    let profile =
+        ai_ide_agent::profile::profile(profile_id).ok_or_else(|| AgentError::ToolFailed {
+            tool: "spawn_agent".to_string(),
+            message: format!("未知的 Agent 预设：{profile_id}"),
+        })?;
+    let parent_depth = context
+        .hub
+        .depth_of(&context.parent_run_id)
+        .ok_or_else(|| AgentError::ToolFailed {
+            tool: "spawn_agent".to_string(),
+            message: "父 run 不在途，无法派子 Agent".to_string(),
+        })?;
+    let depth = parent_depth + 1;
+    if depth > MAX_RUN_DEPTH {
+        return Err(AgentError::ToolFailed {
+            tool: "spawn_agent".to_string(),
+            message: format!("子 Agent 深度超限（最大 {MAX_RUN_DEPTH}）"),
+        });
+    }
+
+    let run_id = Uuid::new_v4().to_string();
+    let model_ref = profile
+        .model
+        .clone()
+        .unwrap_or_else(|| context.model_ref.clone());
+    let provider = if model_ref.provider_id == context.model_ref.provider_id {
+        Arc::clone(&context.provider)
+    } else {
+        context
+            .llm
+            .registry()
+            .get(&model_ref.provider_id)
+            .ok_or_else(|| AgentError::ToolFailed {
+                tool: "spawn_agent".to_string(),
+                message: format!("子 Agent 的 Provider 未配置：{}", model_ref.provider_id),
+            })?
+    };
+
+    let steps = Arc::new(AtomicU32::new(0));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let cancel = CancelToken::new();
+    let inbox = Arc::new(Mutex::new(Vec::new()));
+    let entry = RunEntry {
+        steps: Arc::clone(&steps),
+        cancelled: Arc::clone(&cancelled),
+        cancel: cancel.clone(),
+        parent: Some(context.parent_run_id.clone()),
+        children: Vec::new(),
+        depth,
+        agent_id: profile.id.clone(),
+        profile_id: profile.id.clone(),
+        goal: goal.to_string(),
+        inbox: Arc::clone(&inbox),
+    };
+    context
+        .hub
+        .register_run(&run_id, Some(&context.parent_run_id), depth, entry)
+        .map_err(|reason| AgentError::ToolFailed {
+            tool: "spawn_agent".to_string(),
+            message: match reason {
+                RegisterError::ChildrenLimit => "单个 Lead 的子 Agent 已达上限（4）".to_string(),
+                RegisterError::DepthExceeded => "子 Agent 深度超限（最大 2）".to_string(),
+                RegisterError::RunLimit => "在途 Agent 已达总并发上限（8）".to_string(),
+                RegisterError::Busy => "run_id 冲突，请重试".to_string(),
+            },
+        })?;
+
+    let child_ctx = RunCtx {
+        peer: Arc::clone(&context.peer),
+        hub: Arc::clone(&context.hub),
+        run_id: run_id.clone(),
+        agent_id: profile.id.clone(),
+        profile_id: profile.id.clone(),
+        profile: profile.clone(),
+        model_ref: model_ref.clone(),
+        llm: Arc::clone(&context.llm),
+        mode: AgentMode::Agent,
+        session_id: context.session_id.clone(),
+        limits: profile.limits,
+        override_rules: AgentPermissionOverride::default(),
+        steps,
+        cancelled,
+        cancel,
+        inbox,
+        is_subagent: true,
+        store: context.store.clone(),
+        mcp: context.mcp.clone(),
+        plugins: Arc::clone(&context.plugins),
+    };
+    let peer = Arc::clone(&context.peer);
+    let workspace = Arc::clone(&context.workspace);
+    let store = context.store.clone();
+    let goal = goal.to_string();
+    let session = context.session_id.clone();
+    let parent = context.parent_run_id.clone();
+    let agent_id = profile.id.clone();
+    let profile_id = profile.id.clone();
+
+    tokio::spawn(async move {
+        if let (Some(store), Some(session)) = (&store, &session) {
+            let run = NewAgentRun::new(session, &agent_id, &profile_id, &goal)
+                .with_id(&child_ctx.run_id)
+                .with_parent(&parent)
+                .with_workspace_path(workspace.root.to_string_lossy().to_string());
+            if let Err(err) = store.insert_agent_run(run).await {
+                warn!(run_id = %child_ctx.run_id, error = %err, "子 Agent 落库失败");
+            }
+            if let Err(err) = store
+                .append_message(NewMessage::user(session, &goal).with_agent(
+                    &agent_id,
+                    &child_ctx.run_id,
+                    true,
+                ))
+                .await
+            {
+                warn!(run_id = %child_ctx.run_id, error = %err, "子 Agent 用户消息落库失败");
+            }
+        }
+        peer.notify(
+            methods::event::AGENT_STARTED,
+            &AgentStartedEvent {
+                run_id: child_ctx.run_id.clone(),
+                parent_run_id: Some(parent),
+                session_id: session,
+                agent_id,
+                profile_id,
+                goal: goal.clone(),
+                mode: AgentMode::Agent,
+            },
+        )
+        .await;
+        let messages = vec![
+            ChatMessage {
+                role: ChatRole::System,
+                content: child_ctx.profile.system_prompt.clone(),
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: ChatRole::User,
+                content: goal,
+                attachments: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+        ];
+        drive_run(child_ctx, provider, Some(workspace), messages).await;
+    });
+    Ok(run_id)
+}
+
 ///
 /// 无论成功、失败还是被取消，收尾事件都从**这里**发出——这就是「恰好一条
 /// `agent.finished`」的实现点。
@@ -1040,6 +1339,15 @@ async fn drive_run(
         }
     }
     // 先摘登记再发事件：登记表里留一条已结束的运行，会让同 id 的停止请求误命中。
+    // wait_agent 的结果先写，保证「收到 finished 事件」与「wait 能拿到摘要」一致。
+    let status_text = match status {
+        AgentRunStatus::Completed => "completed",
+        AgentRunStatus::Failed => "failed",
+        AgentRunStatus::Cancelled => "cancelled",
+        AgentRunStatus::Running | AgentRunStatus::Interrupted => "failed",
+    };
+    ctx.hub
+        .complete_run(&ctx.run_id, status_text, summary.clone(), steps);
     ctx.hub.finish_run(&ctx.run_id);
     ctx.peer
         .notify(
@@ -1093,7 +1401,7 @@ async fn single_turn(
 async fn run_loop(
     model: &ProviderTurn,
     ctx: &RunCtx,
-    workspace: &Workspace,
+    workspace: &Arc<Workspace>,
     messages: Vec<ChatMessage>,
 ) -> (AgentRunStatus, Option<String>) {
     // 核心八工具 + 当前已连接的 MCP 工具 + 已装载插件的工具。注入点放在这里而不是
@@ -1104,6 +1412,28 @@ async fn run_loop(
     // P1-02/03：按预设裁剪**注入之后**的完整注册表，MCP / 插件工具名也能被通配
     // 规则命中；被裁工具进 4106 通道，模型不会反复猜一个它根本没有的名字。
     let registry = registry.filtered(&ctx.profile.tool_filter);
+    // P1-05：只有 orchestrator 预设在 schema 里看到编排工具；能力对象按 run 构造，
+    // 里面带父 run id / 会话 / Provider，子 run 才能在同一棵树上继续。
+    let orchestrator = ctx.profile.orchestrator.then(|| {
+        crate::agent_tools::ChildOrchestrator::new(ChildSpawnContext {
+            peer: Arc::clone(&ctx.peer),
+            hub: Arc::clone(&ctx.hub),
+            store: ctx.store.clone(),
+            mcp: ctx.mcp.clone(),
+            plugins: Arc::clone(&ctx.plugins),
+            llm: Arc::clone(&ctx.llm),
+            parent_run_id: ctx.run_id.clone(),
+            session_id: ctx.session_id.clone(),
+            workspace: Arc::clone(workspace),
+            provider: Arc::clone(&model.provider),
+            model_ref: ctx.model_ref.clone(),
+        })
+    });
+    let registry = if orchestrator.is_some() {
+        crate::agent_tools::inject(registry)
+    } else {
+        registry
+    };
     // P1-03：写审批开关。预设 `AcceptEdits` 或 `setting` 的 `auto` 都让写类免问；
     // 设置按工作区记忆，默认仍是 ADR-04 的逐次 `Ask`。
     let mut accept_edits = ctx.profile.permission == PermissionMode::AcceptEdits;
@@ -1156,11 +1486,16 @@ async fn run_loop(
     };
 
     let tool_ctx = ToolContext::new(workspace);
+    let tool_ctx = match orchestrator.as_ref() {
+        Some(orchestrator) => tool_ctx.with_orchestrator(orchestrator),
+        None => tool_ctx,
+    };
     let events = crate::agent_events::RunEvents::new(Arc::clone(&ctx.peer), &ctx.run_id);
     let mut runner = AgentLoop::new(model, &registry)
         .with_gate(&gate)
         .with_limits(ctx.limits)
         .with_progress(&ctx.steps)
+        .with_inbox(ctx.inbox.as_ref())
         .with_events(&events);
     if let Some(recorder) = &recorder {
         runner = runner.with_write_hook(recorder);
@@ -1553,6 +1888,10 @@ mod tests {
                     parent: None,
                     children: Vec::new(),
                     depth: 0,
+                    agent_id: "lead".into(),
+                    profile_id: "lead".into(),
+                    goal: "test".into(),
+                    inbox: Arc::new(Mutex::new(Vec::new())),
                 },
             )
             .is_ok());
@@ -1576,6 +1915,10 @@ mod tests {
                 parent: Some(parent.to_string()),
                 children: Vec::new(),
                 depth,
+                agent_id: "explore".into(),
+                profile_id: "explore".into(),
+                goal: "child".into(),
+                inbox: Arc::new(Mutex::new(Vec::new())),
             },
         )
     }
@@ -1628,6 +1971,10 @@ mod tests {
                         parent: None,
                         children: Vec::new(),
                         depth: 0,
+                        agent_id: "lead".into(),
+                        profile_id: "lead".into(),
+                        goal: "root".into(),
+                        inbox: Arc::new(Mutex::new(Vec::new())),
                     },
                 )
                 .is_ok());
@@ -1644,6 +1991,10 @@ mod tests {
                     parent: None,
                     children: Vec::new(),
                     depth: 0,
+                    agent_id: "lead".into(),
+                    profile_id: "lead".into(),
+                    goal: "test".into(),
+                    inbox: Arc::new(Mutex::new(Vec::new())),
                 },
             ),
             Err(RegisterError::RunLimit)

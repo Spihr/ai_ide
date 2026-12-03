@@ -44,6 +44,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
 use std::time::Instant;
 
 /// 默认最大轮数（模型调用次数）。
@@ -201,6 +202,8 @@ pub struct AgentLoop<'a> {
     progress: Option<&'a AtomicU32>,
     write_hook: Option<&'a dyn WriteHook>,
     events: Option<&'a dyn RunEventSink>,
+    /// 每轮模型调用前 drain 一次：`send_message` / `agent.send` 在这里变成 user 消息。
+    inbox: Option<&'a Mutex<Vec<String>>>,
 }
 
 impl<'a> AgentLoop<'a> {
@@ -214,7 +217,15 @@ impl<'a> AgentLoop<'a> {
             progress: None,
             write_hook: None,
             events: None,
+            inbox: None,
         }
+    }
+
+    /// 挂上「下一轮边界注入」的队列（P1-05 `send_message` / `agent.send`）。
+    #[must_use]
+    pub fn with_inbox(mut self, inbox: &'a Mutex<Vec<String>>) -> Self {
+        self.inbox = Some(inbox);
+        self
     }
 
     /// 挂上权限闸门：每次派发前先过它（M4 第三切片）。
@@ -332,6 +343,15 @@ impl<'a> AgentLoop<'a> {
                 return Ok(state.finish(StopReason::Cancelled {
                     after_rounds: rounds,
                 }));
+            }
+
+            // 轮次边界：把 `send_message` 投进来的消息变成 user 消息，再开始下一轮。
+            if let Some(inbox) = self.inbox {
+                let mut pending = inbox.lock().unwrap_or_else(|err| err.into_inner());
+                for text in pending.drain(..) {
+                    state.messages.push(message::user_message(text));
+                    state.appended += 1;
+                }
             }
 
             if let Some(events) = self.events {
