@@ -1057,6 +1057,50 @@ mod tests {
         assert!(tool_messages[2].1.contains("gamma"));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn four_parallel_runs_with_slow_tools_keep_async_tasks_alive() {
+        let ticks = std::sync::Arc::new(AtomicU32::new(0));
+        let ticker = {
+            let ticks = std::sync::Arc::clone(&ticks);
+            tokio::spawn(async move {
+                loop {
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+        };
+
+        let mut runs = Vec::new();
+        for index in 0..4 {
+            let ticks = std::sync::Arc::clone(&ticks);
+            runs.push(tokio::spawn(async move {
+                let sandbox = Sandbox::new(&format!("loop-four-runs-{index}"));
+                let registry = ToolRegistry::core().with_tool(Box::new(SlowTool));
+                let model = Scripted::new(vec![
+                    Ok(TurnReply::with_tool_calls(
+                        "",
+                        vec![call("c1", "slow", "{}")],
+                    )),
+                    Ok(TurnReply::text_only("done")),
+                ]);
+                let outcome = AgentLoop::new(&model, &registry)
+                    .run(&sandbox.ctx(), vec![message::user_message("跑慢工具")])
+                    .await
+                    .expect("四路运行都应完成");
+                assert!(outcome.is_complete());
+                assert!(ticks.load(Ordering::SeqCst) > 0);
+            }));
+        }
+        for run in runs {
+            run.await.expect("任务不应 panic");
+        }
+        ticker.abort();
+        assert!(
+            ticks.load(Ordering::SeqCst) > 0,
+            "慢工具期间 async 任务仍应被调度"
+        );
+    }
+
     #[tokio::test]
     async fn request_carries_specs_and_the_growing_history() {
         let sandbox = Sandbox::new("loop-history");
