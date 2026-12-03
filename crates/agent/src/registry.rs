@@ -419,4 +419,30 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, AgentError::UnknownTool(_)));
     }
+
+    #[test]
+    fn concurrent_writes_are_serialized_without_lost_update() {
+        let sandbox = Sandbox::new("registry-write-lock");
+        let registry = ToolRegistry::core();
+        let ctx = sandbox.ctx();
+
+        std::thread::scope(|scope| {
+            for index in 0..4 {
+                let registry = &registry;
+                let ctx = &ctx;
+                scope.spawn(move || {
+                    let args = format!(r#"{{"path":"shared.txt","content":"writer-{index}"}}"#);
+                    registry
+                        .dispatch(ctx, "write", &args)
+                        .expect("并发写都应成功（串行化）");
+                });
+            }
+        });
+
+        let text = std::fs::read_to_string(ctx.root.join("shared.txt")).expect("文件应存在");
+        assert!(
+            text.starts_with("writer-"),
+            "最终内容应是某一次完整写入：{text:?}"
+        );
+    }
 }

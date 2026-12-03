@@ -1,6 +1,6 @@
 //! `write`：整体写入（覆盖）工作区内的文件。
 
-use super::Args;
+use super::{with_write_lock, Args};
 use crate::error::AgentError;
 use crate::registry::{Tool, ToolContext, ToolOutcome};
 use ai_ide_workspace::fs_ops;
@@ -38,24 +38,26 @@ impl Tool for WriteTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        let path = args.str("path")?;
-        let content = args.text("content")?;
-        let expected_hash = args.opt_str("expected_hash")?;
+        with_write_lock(NAME, || {
+            let path = args.str("path")?;
+            let content = args.text("content")?;
+            let expected_hash = args.opt_str("expected_hash")?;
 
-        // 闸门先行：越界、敏感路径（.env / .git / 密钥）在这里被拒，且不写任何东西。
-        let abs = ctx.guard.resolve_for_write(path)?;
-        let relative = ctx.display_path(&abs);
+            // 闸门先行：越界、敏感路径（.env / .git / 密钥）在这里被拒，且不写任何东西。
+            let abs = ctx.guard.resolve_for_write(path)?;
+            let relative = ctx.display_path(&abs);
 
-        let written = fs_ops::write_file(ctx.guard, path, content, expected_hash, None)?;
-        Ok(ToolOutcome::new(
-            json!({
-                "ok": true,
-                "path": relative,
-                "hash": written.hash,
-                "bytes": content.len(),
-            })
-            .to_string(),
-        ))
+            let written = fs_ops::write_file(ctx.guard, path, content, expected_hash, None)?;
+            Ok(ToolOutcome::new(
+                json!({
+                    "ok": true,
+                    "path": relative,
+                    "hash": written.hash,
+                    "bytes": content.len(),
+                })
+                .to_string(),
+            ))
+        })
     }
 }
 

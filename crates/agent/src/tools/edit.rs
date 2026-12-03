@@ -5,7 +5,7 @@
 //! 「出现 3 次，请补足上下文」会自己把锚点写长一点再试。M4 验收里
 //! 「`edit_file` 非唯一匹配自动重试成功率 ≥ 90%」就建立在这条通道上。
 
-use super::Args;
+use super::{with_write_lock, Args};
 use crate::error::AgentError;
 use crate::registry::{Tool, ToolContext, ToolOutcome};
 use ai_ide_workspace::fs_ops;
@@ -44,78 +44,80 @@ impl Tool for EditTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        let path = args.str("path")?;
-        let old_text = args.text("old_text")?;
-        let new_text = args.text("new_text")?;
-        let expected_hash = args.opt_str("expected_hash")?;
+        with_write_lock(NAME, || {
+            let path = args.str("path")?;
+            let old_text = args.text("old_text")?;
+            let new_text = args.text("new_text")?;
+            let expected_hash = args.opt_str("expected_hash")?;
 
-        if old_text.is_empty() {
-            return Err(AgentError::BadArgs {
-                tool: NAME.to_string(),
-                reason: "参数 `old_text` 不能为空：空串会匹配任意位置，无法定位".into(),
-            });
-        }
-
-        // 闸门先行。
-        let abs = ctx.guard.resolve_for_write(path)?;
-        let relative = ctx.display_path(&abs);
-        if !abs.is_file() {
-            return Err(AgentError::ToolFailed {
-                tool: NAME.to_string(),
-                message: format!("文件不存在：{relative}"),
-            });
-        }
-
-        let file = fs_ops::read_file(ctx.guard, path, None, None)?;
-        let matches = count_occurrences(&file.content, old_text);
-        match matches {
-            0 => {
-                return Err(AgentError::Conflict {
+            if old_text.is_empty() {
+                return Err(AgentError::BadArgs {
                     tool: NAME.to_string(),
-                    message: format!(
-                        "在 {relative} 里找不到 old_text。请先用 read 确认原文（注意缩进与换行）"
-                    ),
+                    reason: "参数 `old_text` 不能为空：空串会匹配任意位置，无法定位".into(),
                 });
             }
-            1 => {}
-            count => {
-                return Err(AgentError::Conflict {
+
+            // 闸门先行。
+            let abs = ctx.guard.resolve_for_write(path)?;
+            let relative = ctx.display_path(&abs);
+            if !abs.is_file() {
+                return Err(AgentError::ToolFailed {
+                    tool: NAME.to_string(),
+                    message: format!("文件不存在：{relative}"),
+                });
+            }
+
+            let file = fs_ops::read_file(ctx.guard, path, None, None)?;
+            let matches = count_occurrences(&file.content, old_text);
+            match matches {
+                0 => {
+                    return Err(AgentError::Conflict {
+                        tool: NAME.to_string(),
+                        message: format!(
+                        "在 {relative} 里找不到 old_text。请先用 read 确认原文（注意缩进与换行）"
+                    ),
+                    });
+                }
+                1 => {}
+                count => {
+                    return Err(AgentError::Conflict {
                     tool: NAME.to_string(),
                     message: format!(
                         "old_text 在 {relative} 里出现了 {count} 次，无法唯一匹配。请把 old_text 补足到唯一（含上下文行）后重试"
                     ),
                 });
+                }
             }
-        }
 
-        let updated = file.content.replacen(old_text, new_text, 1);
-        if updated == file.content {
-            return Err(AgentError::ToolFailed {
-                tool: NAME.to_string(),
-                message: format!("替换后内容与原文相同（{relative}），未做改动"),
-            });
-        }
-        let bytes = updated.len();
-        if bytes > MAX_BYTES {
-            return Err(AgentError::ToolFailed {
-                tool: NAME.to_string(),
-                message: format!(
+            let updated = file.content.replacen(old_text, new_text, 1);
+            if updated == file.content {
+                return Err(AgentError::ToolFailed {
+                    tool: NAME.to_string(),
+                    message: format!("替换后内容与原文相同（{relative}），未做改动"),
+                });
+            }
+            let bytes = updated.len();
+            if bytes > MAX_BYTES {
+                return Err(AgentError::ToolFailed {
+                    tool: NAME.to_string(),
+                    message: format!(
                     "替换后为 {bytes} 字节，超过单文件上限 {MAX_BYTES} 字节；请分多次小改动完成"
                 ),
-            });
-        }
+                });
+            }
 
-        let written = fs_ops::write_file(ctx.guard, path, &updated, expected_hash, None)?;
-        Ok(ToolOutcome::new(
-            json!({
-                "ok": true,
-                "path": relative,
-                "replaced": 1,
-                "bytes": bytes,
-                "hash": written.hash,
-            })
-            .to_string(),
-        ))
+            let written = fs_ops::write_file(ctx.guard, path, &updated, expected_hash, None)?;
+            Ok(ToolOutcome::new(
+                json!({
+                    "ok": true,
+                    "path": relative,
+                    "replaced": 1,
+                    "bytes": bytes,
+                    "hash": written.hash,
+                })
+                .to_string(),
+            ))
+        })
     }
 }
 

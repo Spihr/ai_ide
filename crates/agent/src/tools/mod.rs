@@ -22,6 +22,43 @@ pub mod write;
 
 use crate::error::AgentError;
 use serde_json::Value;
+use std::sync::{Mutex, TryLockError};
+use std::time::{Duration, Instant};
+
+/// P2-03 第一刀：进程内写序列化。
+///
+/// 现阶段用一把全局锁，而不是 ADR 里的逐文件锁：先保证「两个 run 同时改文件不会
+/// 互相覆盖」，逐文件粒度与 30s 超时错误码留给后续；全局锁的代价是不同文件的写
+/// 也会排队，但正确性优先。
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// 在写锁内执行；30s 拿不到就回 4107（可回灌，模型可稍后重试）。
+pub(crate) fn with_write_lock<T>(
+    tool: &str,
+    operation: impl FnOnce() -> Result<T, AgentError>,
+) -> Result<T, AgentError> {
+    let deadline = Instant::now() + WRITE_LOCK_TIMEOUT;
+    loop {
+        match WRITE_LOCK.try_lock() {
+            Ok(_guard) => return operation(),
+            Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(AgentError::WriteLocked {
+                    tool: tool.to_string(),
+                });
+            }
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(AgentError::ToolFailed {
+                    tool: tool.to_string(),
+                    message: "写锁已中毒（上一次写操作 panic），请重启内核".to_string(),
+                });
+            }
+        }
+    }
+}
 
 /// 工具参数读取器。
 ///

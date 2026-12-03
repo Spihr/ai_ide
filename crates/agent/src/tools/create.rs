@@ -1,6 +1,6 @@
 //! `create`：新建文件或目录（不写内容）。
 
-use super::Args;
+use super::{with_write_lock, Args};
 use crate::error::AgentError;
 use crate::registry::{Tool, ToolContext, ToolOutcome};
 use ai_ide_protocol::CreateKind;
@@ -38,25 +38,27 @@ impl Tool for CreateTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        let path = args.str("path")?;
-        let kind = parse_kind(args.opt_str("kind")?)?;
+        with_write_lock(NAME, || {
+            let path = args.str("path")?;
+            let kind = parse_kind(args.opt_str("kind")?)?;
 
-        // 闸门先行：越界、敏感路径在这里被拒，不落任何东西。
-        let abs = ctx.guard.resolve_for_write(path)?;
-        let relative = ctx.display_path(&abs);
+            // 闸门先行：越界、敏感路径在这里被拒，不落任何东西。
+            let abs = ctx.guard.resolve_for_write(path)?;
+            let relative = ctx.display_path(&abs);
 
-        fs_ops::create(ctx.guard, path, kind)?;
-        Ok(ToolOutcome::new(
-            json!({
-                "ok": true,
-                "path": relative,
-                "kind": match kind {
-                    CreateKind::File => "file",
-                    CreateKind::Dir => "dir",
-                },
-            })
-            .to_string(),
-        ))
+            fs_ops::create(ctx.guard, path, kind)?;
+            Ok(ToolOutcome::new(
+                json!({
+                    "ok": true,
+                    "path": relative,
+                    "kind": match kind {
+                        CreateKind::File => "file",
+                        CreateKind::Dir => "dir",
+                    },
+                })
+                .to_string(),
+            ))
+        })
     }
 }
 

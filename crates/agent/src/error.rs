@@ -38,6 +38,10 @@ pub enum AgentError {
     #[error("工具被当前 Agent 预设过滤：{tool}（{reason}）")]
     ToolFiltered { tool: String, reason: String },
 
+    /// 写锁 30s 内没拿到（P2-03，可回灌，4107）。
+    #[error("{tool} 等待写锁超时（30s）")]
+    WriteLocked { tool: String },
+
     /// 工具参数不合法（回灌）。
     #[error("工具参数不合法（{tool}）：{reason}")]
     BadArgs { tool: String, reason: String },
@@ -90,6 +94,7 @@ impl AgentError {
             Self::Index(err) => err.code(),
             Self::UnknownTool(_) | Self::BadArgs { .. } => ErrorCode::INVALID_PARAMS,
             Self::ToolFiltered { .. } => ErrorCode::AGENT_TOOL_FILTERED,
+            Self::WriteLocked { .. } => ErrorCode::AGENT_WRITE_LOCKED,
             Self::ToolFailed { .. } => ErrorCode::INTERNAL_ERROR,
             Self::Conflict { .. } => ErrorCode::DIFF_APPLY_CONFLICT,
             Self::CommandDenied { .. } => ErrorCode::TOOL_NOT_ALLOWED,

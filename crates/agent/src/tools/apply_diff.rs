@@ -19,7 +19,7 @@
 //! 3. **上限与 `read` 对齐**：单文件 256 KiB。超了 `read` 本身就看不全，
 //!    让模型闭着眼睛改反而更危险。
 
-use super::Args;
+use super::{with_write_lock, Args};
 use crate::diff::{self, DiffError, DiffLineKind};
 use crate::error::AgentError;
 use crate::registry::{Tool, ToolContext, ToolOutcome};
@@ -73,51 +73,53 @@ impl Tool for ApplyDiffTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        let path = args.str("path")?;
-        let expected_hash = args.opt_str("expected_hash")?;
-        let content = args.opt_text("content")?;
-        let patch = args.opt_text("patch")?;
-        // `accept: []` 意思是「一块都不接受」，跟「没给」不是一回事，所以要看它在不在。
-        let explicit_accept = args.has("accept");
-        let accept = args.opt_u32_list("accept")?;
+        with_write_lock(NAME, || {
+            let path = args.str("path")?;
+            let expected_hash = args.opt_str("expected_hash")?;
+            let content = args.opt_text("content")?;
+            let patch = args.opt_text("patch")?;
+            // `accept: []` 意思是「一块都不接受」，跟「没给」不是一回事，所以要看它在不在。
+            let explicit_accept = args.has("accept");
+            let accept = args.opt_u32_list("accept")?;
 
-        let mode = match (content, patch) {
-            (Some(content), None) => Mode::Generate(content),
-            (None, Some(patch)) => Mode::Apply(patch),
-            (Some(_), Some(_)) => {
-                return Err(bad_args("`content`（生成）与 `patch`（应用）只能给一个"))
+            let mode = match (content, patch) {
+                (Some(content), None) => Mode::Generate(content),
+                (None, Some(patch)) => Mode::Apply(patch),
+                (Some(_), Some(_)) => {
+                    return Err(bad_args("`content`（生成）与 `patch`（应用）只能给一个"))
+                }
+                (None, None) => {
+                    return Err(bad_args(
+                        "要么给 `content` 生成 diff，要么给 `patch` 应用 diff",
+                    ))
+                }
+            };
+            if explicit_accept && matches!(mode, Mode::Generate(_)) {
+                return Err(bad_args("`accept` 只在应用模式（给了 `patch`）下有效"));
             }
-            (None, None) => {
-                return Err(bad_args(
-                    "要么给 `content` 生成 diff，要么给 `patch` 应用 diff",
-                ))
-            }
-        };
-        if explicit_accept && matches!(mode, Mode::Generate(_)) {
-            return Err(bad_args("`accept` 只在应用模式（给了 `patch`）下有效"));
-        }
 
-        // 闸门先行：越界 1002、敏感路径 1003 都在这里被拒，且没写过任何东西。
-        let abs = ctx.guard.resolve_for_write(path)?;
-        let relative = ctx.display_path(&abs);
-        let existed = abs.is_file();
-        let (original, base_hash) = read_original(ctx, path, &relative, existed)?;
+            // 闸门先行：越界 1002、敏感路径 1003 都在这里被拒，且没写过任何东西。
+            let abs = ctx.guard.resolve_for_write(path)?;
+            let relative = ctx.display_path(&abs);
+            let existed = abs.is_file();
+            let (original, base_hash) = read_original(ctx, path, &relative, existed)?;
 
-        match mode {
-            Mode::Generate(content) => {
-                generate(&relative, content, &original, existed, base_hash.as_deref())
+            match mode {
+                Mode::Generate(content) => {
+                    generate(&relative, content, &original, existed, base_hash.as_deref())
+                }
+                Mode::Apply(patch) => apply(
+                    ctx,
+                    path,
+                    &relative,
+                    &original,
+                    patch,
+                    &accept,
+                    explicit_accept,
+                    expected_hash,
+                ),
             }
-            Mode::Apply(patch) => apply(
-                ctx,
-                path,
-                &relative,
-                &original,
-                patch,
-                &accept,
-                explicit_accept,
-                expected_hash,
-            ),
-        }
+        })
     }
 }
 
