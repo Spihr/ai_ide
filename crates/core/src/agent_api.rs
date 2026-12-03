@@ -241,6 +241,19 @@ impl AgentHub {
     }
 
     /// 该运行在树中的深度；未注册返回 `None`。
+    /// 该 run 是否仍在途。
+    pub(crate) fn is_live(&self, run_id: &str) -> bool {
+        self.runs().contains_key(run_id)
+    }
+
+    /// 该 run 是否已有结束摘要。
+    pub(crate) fn has_result(&self, run_id: &str) -> bool {
+        self.results
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .contains_key(run_id)
+    }
+
     pub(crate) fn depth_of(&self, run_id: &str) -> Option<u32> {
         self.runs().get(run_id).map(|entry| entry.depth)
     }

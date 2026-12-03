@@ -39,6 +39,12 @@ impl Orchestrator for ChildOrchestrator {
     }
 
     fn wait(&self, run_id: &str, timeout_ms: u64) -> Result<Option<String>, String> {
+        if run_id == self.context.parent_run_id {
+            return Err("wait_agent 不能等待自己".to_string());
+        }
+        if !self.context.hub.is_live(run_id) && !self.context.hub.has_result(run_id) {
+            return Err(format!("运行 {run_id} 不存在或尚未创建"));
+        }
         let timeout = std::time::Duration::from_millis(timeout_ms.clamp(100, 300_000));
         let result = self.context.hub.wait_result(run_id, timeout);
         Ok(result.and_then(|result| result.summary))
