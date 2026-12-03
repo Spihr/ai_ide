@@ -1531,6 +1531,10 @@ pub struct AgentApprovalRequiredEvent {
     pub risk: ApprovalRisk,
     /// 为什么问这一声（人话，不是错误码）。
     pub reason: String,
+    /// 截止时刻（Unix 毫秒）；UI 据此显示倒计时。缺省 0 = 未提供。
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub deadline_ms: i64,
 }
 
 /// `agent.finished` 事件载荷：一次运行结束。
@@ -4746,6 +4750,7 @@ mod tests {
         assert_eq!(event.tool, "run_command");
         assert_eq!(event.args["cmd"], "pnpm test");
         assert_eq!(event.risk, ApprovalRisk::Medium);
+        assert_eq!(event.deadline_ms, 0, "旧载荷没有 deadline 时回落 0");
     }
 
     #[test]

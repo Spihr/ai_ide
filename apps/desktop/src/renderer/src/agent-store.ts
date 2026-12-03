@@ -79,6 +79,8 @@ export interface AgentApproval {
   risk: ApprovalRisk
   /** 为什么问这一声（内核给的人话）。 */
   reason: string
+  /** 截止时刻（Unix 毫秒）；0 表示内核未提供。 */
+  deadlineMs: number
   /** 正在提交裁决：提交期间按钮禁用。 */
   busy: boolean
   /** 裁决提交失败的原因；询问仍在列里，用户可重试。 */
@@ -469,6 +471,7 @@ export function handleAgentEvent(event: AiEvent): void {
           args: ask.args,
           risk: ask.risk,
           reason: ask.reason,
+          deadlineMs: ask.deadline_ms,
           busy: false,
           error: null
         }

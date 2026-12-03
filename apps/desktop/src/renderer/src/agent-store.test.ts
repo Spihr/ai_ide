@@ -195,6 +195,7 @@ function approvalEvent(patch: Partial<AgentApprovalRequiredEvent> = {}): AgentAp
     args: { command: 'cargo test -p ai-ide-core' },
     risk: 'medium',
     reason: '这条命令会执行本地进程',
+    deadline_ms: 0,
     ...patch
   }
 }
@@ -341,7 +342,10 @@ describe('agent-store · 停止', () => {
 
 describe('agent-store · 权限审批', () => {
   it('询问到达即入列，字段原样保留给 UI', () => {
-    handleAgentEvent({ method: Methods.event.agentApprovalRequired, params: approvalEvent() })
+    handleAgentEvent({
+      method: Methods.event.agentApprovalRequired,
+      params: approvalEvent({ deadline_ms: 123_456 })
+    })
 
     expect(getAgentState().approvals).toHaveLength(1)
     expect(approvalAt()).toMatchObject({
@@ -350,6 +354,7 @@ describe('agent-store · 权限审批', () => {
       tool: 'run_command',
       risk: 'medium',
       reason: '这条命令会执行本地进程',
+      deadlineMs: 123_456,
       busy: false,
       error: null
     })

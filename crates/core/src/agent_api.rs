@@ -1331,6 +1331,7 @@ impl Decider for PeerDecider {
                     args: approval_args(request),
                     risk: risk_of(&request.tool),
                     reason: request.reason.clone(),
+                    deadline_ms: crate::state::now_ms() + APPROVAL_TIMEOUT.as_millis() as i64,
                 },
             )
             .await;

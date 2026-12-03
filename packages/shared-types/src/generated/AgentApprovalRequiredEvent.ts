@@ -17,4 +17,8 @@ args: JsonValue, risk: ApprovalRisk,
 /**
  * 为什么问这一声（人话，不是错误码）。
  */
-reason: string, };
+reason: string, 
+/**
+ * 截止时刻（Unix 毫秒）；UI 据此显示倒计时。缺省 0 = 未提供。
+ */
+deadline_ms: number, };

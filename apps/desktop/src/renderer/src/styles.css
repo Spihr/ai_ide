@@ -950,6 +950,13 @@ button {
   font-size: 11px;
 }
 
+.agent-approval__deadline {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
 .agent-approval--high .agent-approval__risk {
   color: var(--bad);
 }

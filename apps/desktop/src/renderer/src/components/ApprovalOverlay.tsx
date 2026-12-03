@@ -14,7 +14,13 @@ import { ApprovalCard } from './ApprovalCard'
 
 export function ApprovalOverlay(): React.JSX.Element | null {
   const agent = useAgent()
-  const approvals = agent.approvals
+  // 先到期的排前面：多条询问同时挂起时，用户先处理最快超时的那条。
+  // `deadlineMs = 0` 表示内核没给截止时间，排到末尾而不是「1970 年」。
+  const deadlineOf = (value: number): number =>
+    value > 0 ? value : Number.MAX_SAFE_INTEGER
+  const approvals = [...agent.approvals].sort(
+    (left, right) => deadlineOf(left.deadlineMs) - deadlineOf(right.deadlineMs)
+  )
 
   // 没有待裁决就整块不渲染：空壳浮层会挡住编辑器，也会把点击吞掉。
   if (approvals.length === 0) return null

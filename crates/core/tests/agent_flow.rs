@@ -431,6 +431,10 @@ fn agent_write_requires_approval_and_carries_full_args() {
     assert_eq!(approval["args"]["path"], json!("out.txt"));
     assert_eq!(approval["risk"], json!("medium"));
     assert_eq!(approval["args"]["content"], json!("hello from approval\n"));
+    assert!(
+        approval["deadline_ms"].as_i64().unwrap_or_default() > 0,
+        "审批事件应带截止时间：{approval}"
+    );
 
     core.ok(
         "agent.decide",

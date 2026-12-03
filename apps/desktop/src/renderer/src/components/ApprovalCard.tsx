@@ -12,7 +12,7 @@
  * - 风险配色仍走 `agent-approval--{risk}` 类名，样式表（`styles.css`）不动。
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import type { ApprovalDecision } from '@ai-ide/shared-types'
 
@@ -55,6 +55,18 @@ export function ApprovalCard({ approval, onDecide }: ApprovalCardProps): React.J
   /** 是否展开「拒绝并说明」输入框。 */
   const [reasonOpen, setReasonOpen] = useState(false)
 
+  // 倒计时：内核给了 deadline 才显示；每秒刷新一次，不改 store（纯展示）。
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (approval.deadlineMs <= 0) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [approval.deadlineMs])
+  const remainingSeconds =
+    approval.deadlineMs > 0
+      ? Math.max(0, Math.ceil((approval.deadlineMs - now) / 1000))
+      : null
+
   const submit = (decision: ApprovalDecision): void => onDecide(decision, reason)
 
   return (
@@ -65,6 +77,11 @@ export function ApprovalCard({ approval, onDecide }: ApprovalCardProps): React.J
       <div className="agent-approval__head">
         <span className="agent-approval__risk">{RISK_TEXT[approval.risk]}</span>
         <span className="agent-approval__tool">{approval.tool}</span>
+        {remainingSeconds !== null ? (
+          <span className="agent-approval__deadline" data-testid="agent-approval-deadline">
+            {remainingSeconds > 0 ? `剩 ${remainingSeconds}s` : '已超时，等待内核判定'}
+          </span>
+        ) : null}
       </div>
       <p className="agent-approval__reason">{approval.reason}</p>
       <pre className="agent-approval__args">{formatArgs(approval.args)}</pre>
