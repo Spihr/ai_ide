@@ -47,4 +47,8 @@ profile_id: string | null,
 /**
  * 历史消息条数上限；缺省用预设的上下文策略。
  */
-history_limit: number | null, };
+history_limit: number | null, 
+/**
+ * 本次运行首轮注入的技能 id（P3 epic）；留空不注入。
+ */
+skill_id: string | null, };

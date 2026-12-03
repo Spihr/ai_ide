@@ -1465,6 +1465,9 @@ pub struct AgentStartParams {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub history_limit: Option<u32>,
+    /// 本次运行首轮注入的技能 id（P3 epic）；留空不注入。
+    #[serde(default)]
+    pub skill_id: Option<String>,
 }
 
 /// `agent.start` 响应结果（立即返回，不等跑完）。
@@ -4669,6 +4672,24 @@ pub struct LspDiagnosticsEvent {
     pub version: Option<i32>,
     /// 该文件的全部诊断（可能为空）。
     pub diagnostics: Vec<LspDiagnostic>,
+}
+
+/// 一个可用技能（工作区或插件贡献）。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SkillInfo {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+}
+
+/// `skill.list` 响应。
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(export)]
+pub struct SkillListResult {
+    pub skills: Vec<SkillInfo>,
 }
 
 #[cfg(test)]

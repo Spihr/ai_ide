@@ -94,6 +94,11 @@ pub mod agent {
     pub const SEND: &str = "agent.send";
 }
 
+/// 技能目录（P3 epic）：只读查询工作区与插件贡献的技能。
+pub mod skill {
+    pub const LIST: &str = "skill.list";
+}
+
 /// 会话与消息（M5：落盘在 `crates/store`，`crates/core` 只做协议翻译）。
 pub mod session {
     pub const CREATE: &str = "session.create";
@@ -444,6 +449,8 @@ pub const IMPLEMENTED: &[&str] = &[
     // M9 P1-06：运行详情与消息投递。
     agent::GET,
     agent::SEND,
+    // P3 epic：技能目录只读查询。
+    skill::LIST,
     // M5 切片二 / 三：会话与消息、导出与分叉。
     session::CREATE,
     session::LIST,
@@ -561,7 +568,7 @@ mod tests {
         // MCP 配置读写三条（config_get / config_upsert / config_remove）后 94 → 97。
         // 这个数与 `core.hello` 回报的能力数、以及 `crates/core/tests/lsp_flow.rs`
         // 的断言必须一致。
-        assert_eq!(IMPLEMENTED.len(), 100);
+        assert_eq!(IMPLEMENTED.len(), 101);
         assert!(IMPLEMENTED.contains(&"core.ping"));
         assert!(IMPLEMENTED.contains(&"$/cancelRequest"));
         assert!(IMPLEMENTED.contains(&"workspace.read_file"));
@@ -726,11 +733,11 @@ mod tests {
         // 缺口第五批补两个冲突解决（conflict_read / conflict_resolve）后 93；
         // 缺口第六批补 `session.search_messages` 后 94；M7 切片三补 MCP 配置
         // 读写的三条后 97，M9 P0 加 `agent.list` 后 98，P1-06 加 `agent.get/send` 后 100。
-        assert_eq!(IMPLEMENTED.len(), 100, "M9 P1-06 后应为 100 个已接线方法");
+        assert_eq!(IMPLEMENTED.len(), 101, "P3 技能目录后应为 101 个已接线方法");
         assert_eq!(DECLARED_NOT_IMPLEMENTED.len(), 0);
         assert_eq!(
-            total, 100,
-            "应恰好覆盖协议里定义的全部 100 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个、agent.list 与 agent.get/send）"
+            total, 101,
+            "应恰好覆盖协议里定义的全部 101 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个、agent.list 与 agent.get/send、skill.list）"
         );
     }
 

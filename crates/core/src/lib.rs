@@ -93,6 +93,7 @@ pub mod plugin_tools;
 pub mod provider_api;
 pub mod session_api;
 pub mod session_export;
+pub mod skill_api;
 pub mod state;
 pub mod sysinfo;
 pub mod terminal_api;

@@ -41,6 +41,7 @@
 | [36-M9-P3E-hooks.md](./36-M9-P3E-hooks.md) | M9 P3 epic 第三刀（2026-12-03）：pre_tool_use hooks、fail closed、并行禁用与测试 |
 | [37-M9-P3E-hook审计.md](./37-M9-P3E-hook审计.md) | M9 P3 epic hooks（2026-12-03）：`agent.hook` 审计行、会话关联与端到端测试 |
 | [38-M9-P3E-插件技能.md](./38-M9-P3E-插件技能.md) | M9 P3 epic（2026-12-03）：插件清单 `skills[]`、安装校验、前缀合并与 `use_skill` 加载 |
+| [39-M9-P3E-skill入口.md](./39-M9-P3E-skill入口.md) | M9 P3 epic（2026-12-03）：`skill.list`、`agent.start.skill_id` 首轮注入、Agent 面板技能下拉 |
 
 ## 实现状态（截至 2026-10-25）
 

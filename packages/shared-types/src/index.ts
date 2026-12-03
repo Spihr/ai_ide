@@ -16,6 +16,8 @@
 
 // ---- 帧与错误 ----
 export type { ErrorCode } from "./generated/ErrorCode";
+export type { SkillInfo } from "./generated/SkillInfo";
+export type { SkillListResult } from "./generated/SkillListResult";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -531,6 +533,9 @@ export const Methods = {
     list: "agent.list",
     get: "agent.get",
     send: "agent.send",
+  },
+  skill: {
+    list: "skill.list",
   },
   session: {
     create: "session.create",

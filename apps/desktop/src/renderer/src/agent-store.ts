@@ -280,6 +280,8 @@ export interface StartRunInput {
   maxSteps?: number | null
   /** 预设；空表示用内核默认的 lead。 */
   profileId?: string | null
+  /** 首轮注入的技能 id（工作区或插件贡献）；空表示不注入。 */
+  skillId?: string | null
 }
 
 /** 发起一次运行。返回是否真的发出去了（参数不全时只更新提示）。 */
@@ -306,7 +308,8 @@ export async function startRun(input: StartRunInput): Promise<boolean> {
     // M9 P0：工作区 / 预设 / 历史窗口仍走内核缺省；会话绑定在下一刀接。
     workspace_id: null,
     profile_id: input.profileId ?? null,
-    history_limit: null
+    history_limit: null,
+    skill_id: input.skillId ?? null
   }
 
   try {

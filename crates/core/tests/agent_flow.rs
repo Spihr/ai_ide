@@ -887,6 +887,54 @@ fn hook_denial_is_written_to_audit() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P3 epic：`skill.list` 与 `agent.start.skill_id` 都把技能正文带进首轮。
+#[test]
+fn skill_list_and_start_inject_workspace_skill() {
+    let data = TempDataDir::new("agent-skill-start");
+    let workspace = unique_temp_dir("ai-ide-agent-skill-start", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from skill test\n").expect("写 README");
+    std::fs::create_dir_all(workspace.join(".aiide/skills/review")).expect("技能目录");
+    std::fs::write(
+        workspace.join(".aiide/skills/review/SKILL.md"),
+        "---\nname: Review\ndescription: 审查清单\n---\n先看错误处理\n",
+    )
+    .expect("写技能");
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "技能上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let listed = core.ok("skill.list", json!({}));
+    let skills = listed["skills"].as_array().expect("skills");
+    assert!(skills.iter().any(|skill| skill["id"] == json!("review")));
+    assert!(skills
+        .iter()
+        .any(|skill| skill["description"] == json!("审查清单")));
+
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "按审查技能看 README",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+            "skill_id": "review",
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+    let body = upstream.bodies().first().cloned().unwrap_or_default();
+    assert!(body.contains("先看错误处理"), "首轮应注入技能正文：{body}");
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");

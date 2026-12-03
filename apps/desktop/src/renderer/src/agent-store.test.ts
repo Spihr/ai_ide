@@ -287,6 +287,18 @@ describe('agent-store · 发起运行', () => {
     expect(params.profile_id).toBe('explore')
   })
 
+  it('技能选择透传 skill_id', async () => {
+    await startRun({
+      goal: '按技能跑',
+      modelRef: MODEL,
+      chips: [],
+      skillId: 'plugin__demo__review'
+    })
+
+    const params = callAt().params as unknown as AgentStartParams
+    expect(params.skill_id).toBe('plugin__demo__review')
+  })
+
   it('回执的 run_id 落进运行表，状态为运行中', async () => {
     harness.setRunId('run-42')
 

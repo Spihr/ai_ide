@@ -635,7 +635,7 @@ fn load_rules(root: &std::path::Path) -> Option<String> {
 ///
 /// 清单的 `skills[]` 是包内相对目录，每个目录一份 `SKILL.md`。目录不存在或
 /// 空技能静默跳过：插件被删了不该让 Agent 起不来。
-async fn plugin_skill_sources(store: &Store) -> Vec<ai_ide_agent::skills::SkillSource> {
+pub(crate) async fn plugin_skill_sources(store: &Store) -> Vec<ai_ide_agent::skills::SkillSource> {
     let Ok(plugins) = store.list_plugins().await else {
         return Vec::new();
     };
@@ -936,6 +936,20 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
                 messages.push(ChatMessage {
                     role: ChatRole::System,
                     content: catalog,
+                    attachments: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+        }
+        // `/skill <id>`：把正文直接放进首轮 system 消息，省掉一次工具往返。
+        if let Some(skill_id) = params.skill_id.as_deref() {
+            if let Some(body) =
+                ai_ide_agent::skills::load_all(&workspace.root, &skill_sources, skill_id)
+            {
+                messages.push(ChatMessage {
+                    role: ChatRole::System,
+                    content: format!("<skill id=\"{skill_id}\">\n{body}\n</skill>"),
                     attachments: Vec::new(),
                     tool_calls: Vec::new(),
                     tool_call_id: None,
@@ -2493,6 +2507,7 @@ mod tests {
             workspace_id: None,
             profile_id: None,
             history_limit: None,
+            skill_id: None,
         };
         assert!(validate_start(&base).is_none());
 

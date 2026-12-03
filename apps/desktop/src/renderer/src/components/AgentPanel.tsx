@@ -12,11 +12,12 @@
  * 外壳不提供绕过闸门的开关。
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
-import type { AgentMode, AgentRunStatus } from '@ai-ide/shared-types'
+import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
+import { agentApi } from '../agent-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
 
@@ -46,6 +47,23 @@ export function AgentPanel(): React.JSX.Element {
   const [goal, setGoal] = useState('')
   const [mode, setMode] = useState<AgentMode>('agent')
   const [maxSteps, setMaxSteps] = useState('')
+  const [skills, setSkills] = useState<SkillInfo[]>([])
+  const [skillId, setSkillId] = useState('')
+
+  useEffect(() => {
+    let alive = true
+    void agentApi
+      .listSkills()
+      .then((result) => {
+        if (alive) setSkills(result.skills)
+      })
+      .catch(() => {
+        if (alive) setSkills([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
 
   const start = (): void => {
     const parsed = Number(maxSteps.trim())
@@ -56,7 +74,8 @@ export function AgentPanel(): React.JSX.Element {
       modelRef: ai.selectedModel,
       chips: ai.chips,
       mode,
-      maxSteps: limit
+      maxSteps: limit,
+      skillId: skillId || null
     }).then((ok) => {
       // 只在这一条真的发出去了之后才清空目标：失败时把用户写的东西留着，
       // 否则他要凭记忆重打一遍。
@@ -98,6 +117,21 @@ export function AgentPanel(): React.JSX.Element {
           title="留空用内核默认上限"
           onChange={(event) => setMaxSteps(event.target.value)}
         />
+        <select
+          className="ai-input"
+          data-testid="agent-skill"
+          value={skillId}
+          disabled={skills.length === 0}
+          title="首轮注入一个技能正文（工作区或插件贡献）"
+          onChange={(event) => setSkillId(event.target.value)}
+        >
+          <option value="">不使用技能</option>
+          {skills.map((skill) => (
+            <option key={skill.id} value={skill.id}>
+              {skill.name}
+            </option>
+          ))}
+        </select>
         <button
           className="ai-button ai-button--primary"
           type="button"

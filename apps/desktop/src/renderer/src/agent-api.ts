@@ -20,7 +20,8 @@ import {
   type AgentStartParams,
   type AgentStartResult,
   type AgentStopParams,
-  type AgentStopResult
+  type AgentStopResult,
+  type SkillListResult
 } from '@ai-ide/shared-types'
 
 function request<T>(method: string, params?: unknown): Promise<T> {
@@ -53,5 +54,8 @@ export const agentApi = {
     request<AgentSendResult>(Methods.agent.send, {
       run_id: runId,
       text
-    } satisfies AgentSendParams)
+    } satisfies AgentSendParams),
+
+  /** 技能目录（工作区 + 插件贡献）；只读。 */
+  listSkills: (): Promise<SkillListResult> => request<SkillListResult>(Methods.skill.list, {})
 }
