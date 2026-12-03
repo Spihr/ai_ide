@@ -18,7 +18,7 @@ import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
-import { parseSkillCommand } from '../agent-skill-command'
+import { parseSlashCommand } from '../agent-slash-command'
 import { agentApi } from '../agent-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
@@ -54,6 +54,7 @@ export function AgentPanel(): React.JSX.Element {
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [skillId, setSkillId] = useState('')
   const [commandError, setCommandError] = useState<string | null>(null)
+  const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
   const loadSkills = useCallback(() => {
     void agentApi
@@ -87,12 +88,28 @@ export function AgentPanel(): React.JSX.Element {
       : ''
 
   const start = (): void => {
-    const command = parseSkillCommand(goal, skills)
+    const command = parseSlashCommand(goal, skills)
+    if (command.help !== null) {
+      setCommandError(null)
+      setCommandNotice(command.help)
+      return
+    }
     if (command.error !== null) {
+      setCommandNotice(null)
       setCommandError(command.error)
       return
     }
     setCommandError(null)
+    setCommandNotice(null)
+    if (command.kind === 'stop') {
+      const active = agent.runs.filter((run) => run.status === 'running')
+      for (const run of active) void stopRun(run.runId)
+      setGoal('')
+      setCommandNotice(
+        active.length === 0 ? '当前没有运行中的 Agent。' : `已请求停止 ${active.length} 个运行。`
+      )
+      return
+    }
     const skillForRun = command.skillId ?? currentSkillId
     const parsed = Number(maxSteps.trim())
     // 空 / 非法 / 非正数一律当「不设上限」交给内核默认值，不在这里编一个数字出来。
@@ -104,6 +121,7 @@ export function AgentPanel(): React.JSX.Element {
       chips: ai.chips,
       mode,
       maxSteps: limit,
+      profileId: command.profileId,
       skillId: skillForRun || null
     }).then((ok) => {
       // 只在这一条真的发出去了之后才清空目标：失败时把用户写的东西留着，
@@ -128,7 +146,7 @@ export function AgentPanel(): React.JSX.Element {
         className="ai-input ai-textarea"
         data-testid="agent-goal"
         value={goal}
-        placeholder="这次要完成什么？支持 /skill <id> <目标>，例如 /skill review 看 README"
+        placeholder="这次要完成什么？支持 /skill、/plan、/team、/stop、/help"
         onChange={(event) => setGoal(event.target.value)}
       />
 
@@ -195,6 +213,12 @@ export function AgentPanel(): React.JSX.Element {
         {ai.selectedModel === null ? '先在上方对话区选一个模型。' : `模型：${ai.selectedModel.model_id}`}
         {ai.chips.length > 0 ? ` · 携带 ${ai.chips.length} 条引用（取自对话区的引用列表）` : ''}
       </div>
+
+      {commandNotice !== null ? (
+        <div className="ai-note" data-testid="agent-command-notice" style={{ whiteSpace: 'pre-wrap' }}>
+          {commandNotice}
+        </div>
+      ) : null}
 
       {commandError !== null ? (
         <div className="ai-result ai-result--bad" data-testid="agent-command-error">

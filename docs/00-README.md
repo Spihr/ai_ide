@@ -46,6 +46,7 @@
 | [41-M9-P3E-slash命令.md](./41-M9-P3E-slash命令.md) | M9 P3 epic（2026-12-03）：`/skill <id> <目标>` 文本命令、解析错误与启动联动 |
 | [42-M9-P3E-技能刷新.md](./42-M9-P3E-技能刷新.md) | M9 P3 epic（2026-12-03）：`skill.list` 实时数据源与 Agent 面板手动刷新 |
 | [43-M9-P3E-子目录规则.md](./43-M9-P3E-子目录规则.md) | M9 P3 epic（2026-12-03）：按 context_refs 注入子目录规则、外层到内层顺序与预算 |
+| [44-M9-P3E-slash面板.md](./44-M9-P3E-slash面板.md) | M9 P3 epic（2026-12-03）：`/skill` / `/plan` / `/team` / `/stop` / `/help` 统一解析与帮助 |
 
 ## 实现状态（截至 2026-10-25）
 
