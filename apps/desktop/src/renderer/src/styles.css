@@ -2517,6 +2517,120 @@ button {
   align-items: center;
 }
 
+/* P1-07 团队视图：只读树 + 详情。 */
+.team-panel {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  margin-bottom: 8px;
+  background: var(--panel);
+}
+
+.team-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.team-panel__tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+}
+
+.team-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  padding: 4px 8px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.team-row:hover,
+.team-row--selected {
+  background: var(--panel-2);
+}
+
+.team-row__dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.team-row__dot--running {
+  background: var(--accent);
+}
+
+.team-row__dot--done {
+  background: var(--muted);
+}
+
+.team-row__agent {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+}
+
+.team-row__goal {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.team-row__meta {
+  color: var(--muted);
+  font-size: 11px;
+  flex: none;
+}
+
+.team-detail {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.team-detail__title {
+  display: flex;
+  justify-content: space-between;
+  font-weight: 600;
+}
+
+.team-detail__status,
+.team-detail__meta {
+  color: var(--muted);
+  font-weight: 400;
+  font-size: 11px;
+}
+
+.team-detail__goal {
+  margin: 4px 0;
+}
+
+.team-detail__tools {
+  margin: 4px 0;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.team-detail__summary {
+  margin-top: 4px;
+  color: var(--text);
+  white-space: pre-wrap;
+}
+
 /* M9 时间线：工具卡片与运行头跟气泡同列，但用左侧色条区分语义。 */
 .ai-bubble--tool {
   border-left: 3px solid var(--accent, #4c8dff);

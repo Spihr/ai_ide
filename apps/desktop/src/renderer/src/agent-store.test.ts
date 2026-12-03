@@ -508,7 +508,12 @@ describe('agent-store · 权限审批', () => {
         mode: 'agent'
       }
     })
-    expect(runAt()).toMatchObject({ agentId: 'explore#2', profileId: 'explore' })
+    expect(runAt()).toMatchObject({
+      agentId: 'explore#2',
+      profileId: 'explore',
+      parentRunId: null,
+      sessionId: 's-1'
+    })
 
     handleAgentEvent({
       method: Methods.event.agentStep,
@@ -547,6 +552,29 @@ describe('agent-store · 权限审批', () => {
       status: 'ok',
       summary: '读到 12 行',
       durationMs: 7
+    })
+  })
+
+  it('子 Agent 的 started 会追加到运行树并带父 id', () => {
+    handleAgentEvent({
+      method: Methods.event.agentStarted,
+      params: {
+        run_id: 'child-1',
+        parent_run_id: 'run-42',
+        session_id: 's-1',
+        agent_id: 'explore',
+        profile_id: 'explore',
+        goal: '找入口',
+        mode: 'agent'
+      }
+    })
+
+    expect(getAgentState().runs).toHaveLength(1)
+    expect(getAgentState().runs[0]).toMatchObject({
+      runId: 'child-1',
+      parentRunId: 'run-42',
+      agentId: 'explore',
+      status: 'running'
     })
   })
 })

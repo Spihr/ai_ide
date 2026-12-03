@@ -116,6 +116,10 @@ export interface AgentToolView {
 /** 一次 Agent 运行的视图。 */
 export interface AgentRun {
   runId: string
+  /** 父 run；根运行为 null（P1-07 团队树用）。 */
+  parentRunId?: string | null
+  /** 所属会话；根运行来自启动时的活动会话。 */
+  sessionId?: string | null
   /** 实例身份：内置预设下与 profileId 相同；同预设多个实例时带 #2 后缀。 */
   agentId: string
   profileId: string
@@ -197,6 +201,8 @@ export function resetAgentState(): void {
 function viewToRun(view: AgentRunView): AgentRun {
   return {
     runId: view.run_id,
+    parentRunId: view.parent_run_id,
+    sessionId: view.session_id,
     agentId: view.agent_id,
     profileId: view.profile_id,
     goal: view.goal,
@@ -218,15 +224,39 @@ function viewToRun(view: AgentRunView): AgentRun {
  */
 export async function initAgents(): Promise<void> {
   if (state.runs.some((run) => run.status === 'running')) return
+  await refreshRuns()
+}
+
+/**
+ * 重新拉运行树（P1-07 团队视图刷新）。
+ *
+ * 在途 run 的本地工具/阶段不能被库里的快照覆盖：库里没有工具明细，覆盖后
+ * 用户正在看的步骤会凭空消失。所以同 id 的在途 run 只合并元数据，保留本地
+ * `tools / phase`；库里新增的 run（例如子 Agent）照常追加。
+ */
+export async function refreshRuns(): Promise<boolean> {
   try {
     const result = await agentApi.list({
       session_id: getActiveSessionId(),
       workspace_path: null,
-      limit: 50
+      limit: 100
     })
-    setState({ runs: result.runs.map(viewToRun) })
+    const loaded = result.runs.map(viewToRun)
+    const liveById = new Map(
+      state.runs.filter((run) => run.status === 'running').map((run) => [run.runId, run])
+    )
+    const merged = loaded.map((run) => {
+      const live = liveById.get(run.runId)
+      return live ? { ...run, tools: live.tools, phase: live.phase, stopping: live.stopping } : run
+    })
+    const known = new Set(merged.map((run) => run.runId))
+    for (const live of state.runs) {
+      if (live.status === 'running' && !known.has(live.runId)) merged.push(live)
+    }
+    setState({ runs: merged })
+    return true
   } catch {
-    // 旧内核没有 agent.list：保持空运行表，不影响其它功能。
+    return false
   }
 }
 
@@ -382,12 +412,36 @@ export function handleAgentEvent(event: AiEvent): void {
 
   if (method === Methods.event.agentStarted) {
     const started = params as AgentStartedEvent
+    const exists = state.runs.some((run) => run.runId === started.run_id)
+    const base: AgentRun = {
+      runId: started.run_id,
+      parentRunId: started.parent_run_id,
+      sessionId: started.session_id,
+      agentId: started.agent_id,
+      profileId: started.profile_id,
+      goal: started.goal,
+      status: 'running',
+      outcome: null,
+      phase: null,
+      steps: 0,
+      tools: [],
+      summary: null,
+      stopping: false
+    }
     setState({
-      runs: state.runs.map((run) =>
-        run.runId === started.run_id
-          ? { ...run, agentId: started.agent_id, profileId: started.profile_id }
-          : run
-      )
+      runs: exists
+        ? state.runs.map((run) =>
+            run.runId === started.run_id
+              ? {
+                  ...run,
+                  parentRunId: started.parent_run_id,
+                  sessionId: started.session_id,
+                  agentId: started.agent_id,
+                  profileId: started.profile_id
+                }
+              : run
+          )
+        : [...state.runs, base]
     })
     return
   }

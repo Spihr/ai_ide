@@ -18,6 +18,7 @@ import type { AgentMode, AgentRunStatus } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
+import { AgentTeamPanel } from './AgentTeamPanel'
 
 const OUTCOME_TEXT: Record<AgentRunStatus, string> = {
   completed: '已完成',
@@ -66,6 +67,8 @@ export function AgentPanel(): React.JSX.Element {
   return (
     <div className="ai-section" data-testid="agent-panel">
       <h3 className="ai-section__title">Agent 运行</h3>
+
+      <AgentTeamPanel />
 
       <textarea
         className="ai-input ai-textarea"
