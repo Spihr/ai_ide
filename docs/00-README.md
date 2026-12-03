@@ -42,6 +42,7 @@
 | [37-M9-P3E-hook审计.md](./37-M9-P3E-hook审计.md) | M9 P3 epic hooks（2026-12-03）：`agent.hook` 审计行、会话关联与端到端测试 |
 | [38-M9-P3E-插件技能.md](./38-M9-P3E-插件技能.md) | M9 P3 epic（2026-12-03）：插件清单 `skills[]`、安装校验、前缀合并与 `use_skill` 加载 |
 | [39-M9-P3E-skill入口.md](./39-M9-P3E-skill入口.md) | M9 P3 epic（2026-12-03）：`skill.list`、`agent.start.skill_id` 首轮注入、Agent 面板技能下拉 |
+| [40-M9-P3E-技能记忆.md](./40-M9-P3E-技能记忆.md) | M9 P3 epic（2026-12-03）：按会话记忆技能选择（localStorage）、失效回落与单测 |
 
 ## 实现状态（截至 2026-10-25）
 

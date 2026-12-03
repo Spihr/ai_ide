@@ -17,8 +17,10 @@ import { useEffect, useState } from 'react'
 import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
+import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
 import { agentApi } from '../agent-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
+import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
 
 const OUTCOME_TEXT: Record<AgentRunStatus, string> = {
@@ -44,6 +46,7 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
 export function AgentPanel(): React.JSX.Element {
   const agent = useAgent()
   const ai = useAi()
+  const sessions = useSessions()
   const [goal, setGoal] = useState('')
   const [mode, setMode] = useState<AgentMode>('agent')
   const [maxSteps, setMaxSteps] = useState('')
@@ -65,6 +68,18 @@ export function AgentPanel(): React.JSX.Element {
     }
   }, [])
 
+  useEffect(() => {
+    // 切换会话时恢复该会话上次选的技能；这是与外部存储同步，不是派生状态。
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSkillId(loadSkillForSession(window.localStorage, sessions.currentId))
+  }, [sessions.currentId])
+
+  const currentSkillId =
+    skillId.length > 0 &&
+    (skills.length === 0 || skills.some((skill) => skill.id === skillId))
+      ? skillId
+      : ''
+
   const start = (): void => {
     const parsed = Number(maxSteps.trim())
     // 空 / 非法 / 非正数一律当「不设上限」交给内核默认值，不在这里编一个数字出来。
@@ -75,7 +90,7 @@ export function AgentPanel(): React.JSX.Element {
       chips: ai.chips,
       mode,
       maxSteps: limit,
-      skillId: skillId || null
+      skillId: currentSkillId || null
     }).then((ok) => {
       // 只在这一条真的发出去了之后才清空目标：失败时把用户写的东西留着，
       // 否则他要凭记忆重打一遍。
@@ -120,10 +135,14 @@ export function AgentPanel(): React.JSX.Element {
         <select
           className="ai-input"
           data-testid="agent-skill"
-          value={skillId}
+          value={currentSkillId}
           disabled={skills.length === 0}
           title="首轮注入一个技能正文（工作区或插件贡献）"
-          onChange={(event) => setSkillId(event.target.value)}
+          onChange={(event) => {
+            const next = event.target.value
+            setSkillId(next)
+            saveSkillForSession(window.localStorage, sessions.currentId, next)
+          }}
         >
           <option value="">不使用技能</option>
           {skills.map((skill) => (
