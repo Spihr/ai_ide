@@ -2140,6 +2140,7 @@ mod tests {
     struct TextProvider {
         spec: ai_ide_llm::ProviderSpec,
         text: String,
+        delay: Duration,
     }
 
     #[async_trait::async_trait]
@@ -2156,6 +2157,9 @@ mod tests {
             sink: ai_ide_llm::EventSink,
             _cancel: CancelToken,
         ) -> Result<ai_ide_llm::Usage, LlmError> {
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
             let _ = sink.send(ai_ide_llm::StreamEvent::Delta {
                 text: self.text.clone(),
             });
@@ -2219,6 +2223,7 @@ mod tests {
                 timeout_ms: Some(1000),
             },
             text: "子 Agent 的摘要".into(),
+            delay: Duration::from_millis(200),
         });
         let context = ChildSpawnContext {
             peer: Arc::new(Peer::new()),
@@ -2237,13 +2242,37 @@ mod tests {
             },
         };
 
+        let started = std::time::Instant::now();
         let child = spawn_child(&context, "explore", "找入口").expect("应能派子 Agent");
+        let second = spawn_child(&context, "explore", "找测试").expect("应能派第二个子 Agent");
+        assert_eq!(
+            hub.children_of(&context.parent_run_id).len(),
+            2,
+            "运行树应同时挂两个子 run"
+        );
         let result = hub
             .wait_result(&child, Duration::from_secs(5))
             .expect("子 Agent 应结束");
+        let second_result = hub
+            .wait_result(&second, Duration::from_secs(5))
+            .expect("第二个子 Agent 应结束");
         assert_eq!(result.status, "completed");
         assert_eq!(result.summary.as_deref(), Some("子 Agent 的摘要"));
-        assert!(!hub.is_live(&child));
+        assert_eq!(second_result.status, "completed");
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "两个 200ms 子 Agent 应并发完成，实际 {:?}",
+            started.elapsed()
+        );
+        for id in [&child, &second] {
+            for _ in 0..50 {
+                if !hub.is_live(id) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!hub.is_live(id), "子 run 收尾后应从在途表摘除");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
