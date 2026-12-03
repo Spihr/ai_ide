@@ -12,7 +12,7 @@
  * 外壳不提供绕过闸门的开关。
  */
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
 
@@ -55,20 +55,16 @@ export function AgentPanel(): React.JSX.Element {
   const [skillId, setSkillId] = useState('')
   const [commandError, setCommandError] = useState<string | null>(null)
 
-  useEffect(() => {
-    let alive = true
+  const loadSkills = useCallback(() => {
     void agentApi
       .listSkills()
-      .then((result) => {
-        if (alive) setSkills(result.skills)
-      })
-      .catch(() => {
-        if (alive) setSkills([])
-      })
-    return () => {
-      alive = false
-    }
+      .then((result) => setSkills(result.skills))
+      .catch(() => setSkills([]))
   }, [])
+
+  useEffect(() => {
+    loadSkills()
+  }, [loadSkills])
 
   useEffect(() => {
     // 切换会话时恢复该会话上次选的技能；这是与外部存储同步，不是派生状态。
@@ -167,6 +163,15 @@ export function AgentPanel(): React.JSX.Element {
             </option>
           ))}
         </select>
+        <button
+          className="ai-button ai-button--tiny"
+          type="button"
+          data-testid="agent-skill-refresh"
+          title="重新读取工作区与插件贡献的技能（安装/卸载插件后点这里）"
+          onClick={loadSkills}
+        >
+          刷新
+        </button>
         <button
           className="ai-button ai-button--primary"
           type="button"

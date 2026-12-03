@@ -44,6 +44,7 @@
 | [39-M9-P3E-skill入口.md](./39-M9-P3E-skill入口.md) | M9 P3 epic（2026-12-03）：`skill.list`、`agent.start.skill_id` 首轮注入、Agent 面板技能下拉 |
 | [40-M9-P3E-技能记忆.md](./40-M9-P3E-技能记忆.md) | M9 P3 epic（2026-12-03）：按会话记忆技能选择（localStorage）、失效回落与单测 |
 | [41-M9-P3E-slash命令.md](./41-M9-P3E-slash命令.md) | M9 P3 epic（2026-12-03）：`/skill <id> <目标>` 文本命令、解析错误与启动联动 |
+| [42-M9-P3E-技能刷新.md](./42-M9-P3E-技能刷新.md) | M9 P3 epic（2026-12-03）：`skill.list` 实时数据源与 Agent 面板手动刷新 |
 
 ## 实现状态（截至 2026-10-25）
 
