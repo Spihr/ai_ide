@@ -899,7 +899,7 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         agent_id,
         profile_id,
         model_ref: model_ref.clone(),
-        llm: state.llm_handle(),
+        llm: Some(state.llm_handle()),
         mode: params.mode,
         session_id,
         limits: RunLimits::new(
@@ -1098,7 +1098,7 @@ pub(crate) struct ChildSpawnContext {
     pub store: Option<Store>,
     pub mcp: Option<Arc<McpManager>>,
     pub plugins: Arc<Host>,
-    pub llm: Arc<LlmRuntime>,
+    pub llm: Option<Arc<LlmRuntime>>,
     pub parent_run_id: String,
     pub session_id: Option<String>,
     pub workspace: Arc<Workspace>,
@@ -1117,7 +1117,7 @@ struct RunCtx {
     profile: AgentProfile,
     model_ref: ModelRef,
     /// 子 run 覆盖模型时按 provider_id 重新取用（P1-05）。
-    llm: Arc<LlmRuntime>,
+    llm: Option<Arc<LlmRuntime>>,
     mode: AgentMode,
     /// 原样回落：M4 还没有会话持久化，留作下一片切片的入口。
     session_id: Option<String>,
@@ -1182,8 +1182,8 @@ pub(crate) fn spawn_child(
     } else {
         context
             .llm
-            .registry()
-            .get(&model_ref.provider_id)
+            .as_ref()
+            .and_then(|llm| llm.registry().get(&model_ref.provider_id))
             .ok_or_else(|| AgentError::ToolFailed {
                 tool: "spawn_agent".to_string(),
                 message: format!("子 Agent 的 Provider 未配置：{}", model_ref.provider_id),
@@ -1227,7 +1227,7 @@ pub(crate) fn spawn_child(
         profile_id: profile.id.clone(),
         profile: profile.clone(),
         model_ref: model_ref.clone(),
-        llm: Arc::clone(&context.llm),
+        llm: context.llm.clone(),
         mode: AgentMode::Agent,
         session_id: context.session_id.clone(),
         limits: profile.limits,
@@ -1434,7 +1434,7 @@ async fn run_loop(
             store: ctx.store.clone(),
             mcp: ctx.mcp.clone(),
             plugins: Arc::clone(&ctx.plugins),
-            llm: Arc::clone(&ctx.llm),
+            llm: ctx.llm.clone(),
             parent_run_id: ctx.run_id.clone(),
             session_id: ctx.session_id.clone(),
             workspace: Arc::clone(workspace),
@@ -1965,6 +1965,117 @@ mod tests {
         // 子运行结束后从父的 children 里摘掉，不占名额。
         hub.finish_run("child-1");
         assert!(register_child(&hub, "child-5", &root, 1).is_ok());
+    }
+
+    struct TextProvider {
+        spec: ai_ide_llm::ProviderSpec,
+        text: String,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for TextProvider {
+        fn spec(&self) -> &ai_ide_llm::ProviderSpec {
+            &self.spec
+        }
+        fn has_key(&self) -> bool {
+            true
+        }
+        async fn chat_stream(
+            &self,
+            _request: ai_ide_llm::ChatRequest,
+            sink: ai_ide_llm::EventSink,
+            _cancel: CancelToken,
+        ) -> Result<ai_ide_llm::Usage, LlmError> {
+            let _ = sink.send(ai_ide_llm::StreamEvent::Delta {
+                text: self.text.clone(),
+            });
+            let _ = sink.send(ai_ide_llm::StreamEvent::Finished {
+                reason: ai_ide_protocol::dto::FinishReason::Stop,
+                message_id: None,
+            });
+            Ok(ai_ide_llm::Usage::default())
+        }
+        async fn list_models(&self) -> Result<Vec<ai_ide_protocol::dto::ModelInfo>, LlmError> {
+            Ok(Vec::new())
+        }
+        async fn health(&self) -> Result<ai_ide_llm::HealthReport, LlmError> {
+            Ok(ai_ide_llm::HealthReport {
+                ok: true,
+                latency_ms: 0,
+                models_found: 0,
+                message: None,
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn spawn_child_runs_and_wait_returns_the_summary() {
+        let dir = std::env::temp_dir().join(format!("ai-ide-spawn-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        let workspace = ai_ide_workspace::WorkspaceManager::new()
+            .open(dir.to_str().expect("utf8"))
+            .expect("打开工作区");
+        let hub = Arc::new(AgentHub::new());
+        let parent = "parent-run".to_string();
+        let steps = Arc::new(AtomicU32::new(0));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        assert!(hub
+            .register_run(
+                &parent,
+                None,
+                0,
+                RunEntry {
+                    steps,
+                    cancelled,
+                    cancel: CancelToken::new(),
+                    parent: None,
+                    children: Vec::new(),
+                    depth: 0,
+                    agent_id: "lead".into(),
+                    profile_id: "lead".into(),
+                    goal: "派子 Agent".into(),
+                    inbox: Arc::new(Mutex::new(Vec::new())),
+                },
+            )
+            .is_ok());
+        let provider: Arc<dyn Provider> = Arc::new(TextProvider {
+            spec: ai_ide_llm::ProviderSpec {
+                id: "test".into(),
+                name: "test".into(),
+                protocol: ai_ide_protocol::dto::ProviderProtocol::OpenaiChatCompletions,
+                base_url: "http://127.0.0.1:1/v1".into(),
+                headers: std::collections::BTreeMap::new(),
+                enabled: true,
+                timeout_ms: Some(1000),
+            },
+            text: "子 Agent 的摘要".into(),
+        });
+        let context = ChildSpawnContext {
+            peer: Arc::new(Peer::new()),
+            hub: Arc::clone(&hub),
+            store: None,
+            mcp: None,
+            plugins: Arc::new(Host::new()),
+            llm: None,
+            parent_run_id: parent,
+            session_id: None,
+            workspace,
+            provider,
+            model_ref: ModelRef {
+                provider_id: "test".into(),
+                model_id: "m".into(),
+            },
+        };
+
+        let child = spawn_child(&context, "explore", "找入口").expect("应能派子 Agent");
+        let result = hub
+            .wait_result(&child, Duration::from_secs(5))
+            .expect("子 Agent 应结束");
+        assert_eq!(result.status, "completed");
+        assert_eq!(result.summary.as_deref(), Some("子 Agent 的摘要"));
+        assert!(!hub.is_live(&child));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
