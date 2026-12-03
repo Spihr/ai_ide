@@ -2,7 +2,23 @@
 
 > 文档版本：v0.1（待审阅）
 > 依赖：`02-系统架构设计.md`、`03-内核接口协议规范.md`
-> 实现状态：**模型接入（M2）、上下文组装与压缩（M3）、Agent 循环与权限审批（M4）已在内核与外壳两侧落地**；**检查点与 MCP 部分尚未实现**（对应 M5/M6/M7）。截至 2026-10-21，`crates/llm`（Provider 适配、SSE 流式解析、取消、错误分类、密钥加密、目录存储）、`crates/agent`（Agent 循环、工具注册表、权限闸门、diff）与 `crates/core/src/{llm_api,context,agent_api}.rs` 均已落地并接线；Provider 配置 UI、对话面板、`@` 引用与 Agent 运行/审批面板均已接入渲染端；`crates/mcp` / `crates/store` 尚未创建。本文其余内容（检查点、MCP 等）是 M5 起的施工图纸，不代表当前实现。
+> 实现状态：截至 2026-12-02（M9 P0），**模型接入（M2）、上下文（M3）、Agent 循环与审批（M4）、持久化/检查点（M5）、终端/Git（M6）、MCP（M7）、插件（P0–P5）与多 Agent P0 均已落地**。`crates/agent` 现在同时提供循环、工具注册表、权限闸门、diff 与 `RunEventSink`；`crates/core/src/{agent_api,agent_events,context}.rs` 负责会话绑定、历史窗口、消息落库与事件映射。本文其余章节保留设计口径；与实现不一致处（尤其 §3.2 的参数默认值、§4.2 的工具名）以本文 §0 和 `docs/27-M9-P0-实施记录.md` 为准。
+
+---
+
+## 0. M9 P0 实现口径（2026-12-02）
+
+| 主题 | 实现事实 |
+|---|---|
+| 循环上限 | `max_rounds = 24`、`max_steps = 64`（`crates/agent/src/runner.rs`）；`max_steps` 可由 `agent.start.max_steps` 覆盖 |
+| 工具执行 | **串行**；只读工具并行尚未实现（P2） |
+| 上下文 | 角色提示 + `@引用`（8000 token 预算）+ 会话历史（最近 40 条、48k 字符预算、只取 `is_subagent=0`、清理孤立 tool 结果） |
+| 持久化 | `agent.start` 自动建会话/代写用户消息；循环结束落助手/工具消息；`agent.list` 恢复运行树；启动扫描把 `running` 标 `interrupted` |
+| 事件 | `agent.started`、`agent.step`、`agent.tool_call`、`agent.tool_result`、`agent.approval_required`、`agent.finished`；每 run 单调 `seq` |
+| 权限 | 工作区内只读放行；`write/edit/create/apply_diff` 默认 `Ask`；命令每次 `Ask`；`allow_always` 按「工具 + 目录 / 程序」记忆 |
+| 审批载荷 | `ApprovalRequest` 带原始参数 JSON；`agent.approval_required.args` 展示完整参数（脱敏、16 KiB 截断） |
+| 检查点 / MCP | 均已实现（M5/M7），不再是「未实现」 |
+| 外壳 | `ChatPanel` 统一时间线（Chat/Agent 模式、运行头、工具卡、摘要）；审批浮层常驻；`initAgents` 恢复 |
 
 ---
 
@@ -136,11 +152,12 @@ run(goal):
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `max_steps` | 25 | 单次运行最大工具轮次 |
-| `tool_timeout_ms` | 120000 | 单次命令执行超时 |
+| `max_rounds` | 24 | 单次运行最大模型轮数 |
+| `max_steps` | 64 | 单次运行最大工具执行数；可由 `agent.start.max_steps` 覆盖 |
+| `tool_timeout_ms` | 120000 | 单次命令执行超时；上限 10 分钟 |
 | `output_cap_bytes` | 65536 | 单次工具输出截断上限 |
-| `no_progress_limit` | 3 | 连续 N 轮无文件变更/无新信息的自动中止 |
-| `max_parallel_tools` | 3 | 只读工具可并行；写操作串行 |
+| `max_parallel_tools` | 未启用 | 当前工具串行；只读并行是 P2 目标 |
+| `no_progress_limit` | 未启用 | 设计目标，当前由最大轮数/步数兜底 |
 
 ### 3.3 停止条件
 
@@ -176,6 +193,8 @@ pub struct ToolOutcome {
 ```
 
 ### 4.2 各工具要点
+
+> 以下保留设计稿的工具命名；**当前实现**的 8 个内置工具是 `read` / `list` / `grep` / `write` / `edit` / `create` / `apply_diff` / `run_command`（见 `docs/03` §4 与 `crates/agent/src/registry.rs`）。`delete_path`、独立的 `write_file` 预览步骤尚未实现；写盘改由权限闸门默认 `Ask` 承担审批。
 
 | 工具 | 关键实现点 |
 |---|---|
@@ -233,18 +252,19 @@ pub struct ToolOutcome {
 
 | 级别 | 判定 | 默认策略 |
 |---|---|---|
-| Low | 只读（read/list/grep）、只读命令（`git status`、`ls`） | `always_allow` |
-| Medium | 写文件、创建文件、格式化、安装依赖 | `ask_every_time`（可升为 always_allow） |
-| High | 删除、执行任意命令、修改工作区外、联网请求 | `ask_every_time`，不允许一键 always_allow（仅可"本次允许"） |
+| Low | 只读（read/list/grep）、只读命令（`git status`、`ls`） | `allow`（工作区内） |
+| Medium | 写文件、创建文件、格式化、安装依赖 | `ask`（默认逐次；可「始终允许」该工具+目录） |
+| High | 删除、执行任意命令、修改工作区外、联网请求 | `ask`；高危命令直接 `deny`（见 §6.3） |
 
 ### 6.2 审批 UI 契约
 
 审批卡片必须展示：
 
 1. 工具名与风险徽标；
-2. **完整参数**（命令则展示 `cmd + args` 展开后的可读形式）；
-3. 影响范围（涉及哪些文件/目录）；
-4. 动作按钮：`允许一次` / `本次会话始终允许` / `拒绝` / `修改后执行`（可编辑参数）。
+2. **完整参数**（M9 起 `ApprovalRequest.args_json` 透传，`agent.approval_required.args` 已脱敏/≤16 KiB；命令展示 `cmd + args`）；
+3. 影响范围（`path` 与所在目录）；
+4. 动作按钮：`允许一次` / `始终允许` / `拒绝` / `拒绝并说明`。
+5. 审批浮层是**全局常驻**的：切到 Git/资源管理器也不能让询问消失；超时按拒绝处理。
 
 ### 6.3 命令黑名单（内置，不可关闭）
 
@@ -259,24 +279,26 @@ rm -rf /, mkfs, dd if=*, :(){ :|:& };:
 
 ## 7. 检查点与回滚
 
-### 7.1 快照策略
+### 7.1 快照策略（已实现，M5）
 
-- 触发点：任何写类工具执行**之前**。
-- 内容：受影响文件的原始内容（压缩存储于 `cache/checkpoints/<session>/<cp_id>/`）+ 元数据。
-- 去重：同一文件在同一 checkpoint 内只存一次。
-- 清理：会话关闭后保留 7 天，或用户手动清理。
+- 触发点：`AgentLoop` 的写盘钩子在**每次写类工具执行前**调用；同一 run 里同一文件只拍一次。
+- 内容：受影响文件的原始内容 + `meta.json`（含 `run_id`），落在 `cache/checkpoints/<...>/`；单文件 8 MiB、单快照 5000 文件 / 256 MiB 上限。
+- 入口：`checkpoint.create / list / restore / delete`；回滚逐文件 SHA-256 校验，失败文件如实报告。
+- 与 run 的关系：每个 run 一个 recorder，子 run 独立；回滚按快照登记的文件集合进行。
 
 ### 7.2 回滚语义
 
 | 操作 | 行为 |
 |---|---|
-| `agent.undo(单步)` | 撤销最后一次工具调用造成的全部文件变更 |
-| `agent.undo(run_id)` | 撤销整轮 Agent 运行的所有变更 |
-| 冲突处理 | 若文件在快照后被用户手动修改，拒绝覆盖并提示用户选择保留哪一份 |
+| `checkpoint.restore(id)` | 把该快照登记的文件逐字节还原；文件在快照后被外部修改时按校验结果拒绝并报告 |
+| `checkpoint.delete(id)` | 删除快照；不影响磁盘文件 |
+| 冲突处理 | 不做「猜测式合并」；失败条目原样回报，由用户决定 |
+
+> 设计稿里的 `agent.undo` / `agent.checkpoints` 未落地；实际能力是 `checkpoint.*`（见 `docs/03` §2.7 与 `docs/11-M5-验收报告.md`）。
 
 ---
 
-## 8. MCP 集成
+## 8. MCP 集成（已实现，M7）
 
 ### 8.1 配置
 
