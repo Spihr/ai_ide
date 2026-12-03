@@ -137,6 +137,15 @@ pub async fn run() -> Result<()> {
     // 把对端句柄交给状态：`workspace.changed` 这类事件需要主动推送。
     state.attach_peer(Arc::clone(&peer));
 
+    // P4-01：外壳接上后恢复未完成目标；放在独立任务里，不阻塞 hello 回包。
+    {
+        let recover_state = Arc::clone(&state);
+        let recover_peer = Arc::clone(&peer);
+        tokio::spawn(async move {
+            crate::agent_api::recover_goals(recover_peer, recover_state).await;
+        });
+    }
+
     // 内核日志的第三出口（P5 收口）：`core.log` 通知。
     //
     // 装在这里而不是 `init_tracing`：投递要 `Peer`（写 stdout 帧），而 `Peer` 是

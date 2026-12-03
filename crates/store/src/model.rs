@@ -888,6 +888,8 @@ pub struct Goal {
     pub max_rounds: i64,
     pub rounds: i64,
     pub last_run_id: Option<String>,
+    /// 启动该目标时使用的 `agent.start` 参数 JSON（P4-01 重启恢复）。
+    pub launch_json: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }

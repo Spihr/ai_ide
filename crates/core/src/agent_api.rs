@@ -943,7 +943,13 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
             return peer.respond_error(&req.id, &err).await;
         };
         match store.get_goal(goal_id).await {
-            Ok(Some(goal)) if goal.status == "active" => {}
+            Ok(Some(goal)) if goal.status == "active" => {
+                if let Ok(launch) = serde_json::to_string(&params) {
+                    if let Err(err) = store.set_goal_launch(goal_id, &launch).await {
+                        warn!(goal_id, error = %err, "保存 goal 启动参数失败");
+                    }
+                }
+            }
             Ok(Some(_)) => {
                 let err = ErrorObject::invalid_params("目标不是 active 状态");
                 return peer.respond_error(&req.id, &err).await;
@@ -1228,6 +1234,49 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
     tokio::spawn(async move {
         drive_run(ctx, provider, workspace, messages).await;
     });
+}
+
+/// P4-01：内核启动/重连后恢复未完成目标。
+///
+/// 只看 `active` 且未到 `max_rounds`、并且保存过启动参数的目标；上一轮仍在 running
+/// 的跳过，避免重启瞬间把同一条目标跑两遍。
+pub async fn recover_goals(peer: Arc<Peer>, state: Arc<AppState>) {
+    let Some(store) = state.store() else {
+        return;
+    };
+    let Ok(goals) = store.list_goals(Some("active"), 100).await else {
+        return;
+    };
+    for goal in goals {
+        if goal.rounds >= goal.max_rounds {
+            continue;
+        }
+        let Some(launch) = goal.launch_json.as_deref() else {
+            continue;
+        };
+        if let Some(last) = goal.last_run_id.as_deref() {
+            if let Ok(Some(run)) = store.get_agent_run(last).await {
+                if matches!(run.status, AgentRunStatus::Running) {
+                    continue;
+                }
+            }
+        }
+        let Ok(mut params) = serde_json::from_str::<AgentStartParams>(launch) else {
+            continue;
+        };
+        params.goal = goal.objective.clone();
+        params.goal_id = Some(goal.id.clone());
+        let Ok(value) = serde_json::to_value(params) else {
+            continue;
+        };
+        let req = Request {
+            jsonrpc: "2.0".to_string(),
+            id: format!("goal-recover-{}", uuid::Uuid::new_v4()),
+            method: methods::agent::START.to_string(),
+            params: Some(value),
+        };
+        crate::dispatch::enqueue_auto_start(Arc::clone(&peer), Arc::clone(&state), req);
+    }
 }
 
 /// 参数校验：返回第一个不合格项对应的协议错误。

@@ -4,7 +4,7 @@ use crate::model::{now_millis, Goal, GoalPatch, NewGoal};
 use crate::{Result, Store};
 
 const SELECT_GOAL: &str = "SELECT id, title, objective, status, session_id, workspace_path, \
-     max_rounds, rounds, last_run_id, created_at, updated_at FROM goal";
+     max_rounds, rounds, last_run_id, launch_json, created_at, updated_at FROM goal";
 
 #[derive(Debug, sqlx::FromRow)]
 struct GoalRow {
@@ -17,6 +17,7 @@ struct GoalRow {
     max_rounds: i64,
     rounds: i64,
     last_run_id: Option<String>,
+    launch_json: Option<String>,
     created_at: i64,
     updated_at: i64,
 }
@@ -33,6 +34,7 @@ impl GoalRow {
             max_rounds: self.max_rounds,
             rounds: self.rounds,
             last_run_id: self.last_run_id,
+            launch_json: self.launch_json,
             created_at: self.created_at,
             updated_at: self.updated_at,
         }
@@ -46,8 +48,8 @@ impl Store {
         let now = now_millis();
         sqlx::query(
             "INSERT INTO goal (id, title, objective, status, session_id, workspace_path, \
-             max_rounds, rounds, last_run_id, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, 0, NULL, ?7, ?7)",
+             max_rounds, rounds, last_run_id, launch_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7)",
         )
         .bind(&id)
         .bind(&new.title)
@@ -68,6 +70,7 @@ impl Store {
             max_rounds: new.max_rounds,
             rounds: 0,
             last_run_id: None,
+            launch_json: None,
             created_at: now,
             updated_at: now,
         })
@@ -127,6 +130,17 @@ impl Store {
         .execute(&self.pool)
         .await?;
         self.get_goal(id).await
+    }
+
+    /// 保存启动参数（P4-01 重启恢复）。
+    pub async fn set_goal_launch(&self, id: &str, launch_json: &str) -> Result<()> {
+        sqlx::query("UPDATE goal SET launch_json = ?1, updated_at = ?2 WHERE id = ?3")
+            .bind(launch_json)
+            .bind(now_millis())
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// 运行收尾时记账：轮次 +1，记录最近 run；达到上限自动完成。
