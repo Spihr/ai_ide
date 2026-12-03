@@ -67,6 +67,14 @@ export function AgentPanel(): React.JSX.Element {
   }, [loadSkills])
 
   useEffect(() => {
+    // 插件安装/卸载/状态变化都可能改技能目录：内核广播时顺手重拉。
+    // 旧版 preload 没有这个订阅入口时退化为手动「刷新」按钮。
+    const subscribe = window.aiide?.onPluginStateChanged
+    if (subscribe === undefined) return
+    return subscribe(() => loadSkills())
+  }, [loadSkills])
+
+  useEffect(() => {
     // 切换会话时恢复该会话上次选的技能；这是与外部存储同步，不是派生状态。
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setSkillId(loadSkillForSession(window.localStorage, sessions.currentId))
