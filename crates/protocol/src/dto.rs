@@ -4765,6 +4765,16 @@ pub struct GoalUpdateParams {
     pub max_rounds: Option<i64>,
 }
 
+/// 后台队列统计（P4-02）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct BackgroundStats {
+    #[ts(type = "number")]
+    pub queued: u64,
+    #[ts(type = "number")]
+    pub running: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

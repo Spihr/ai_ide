@@ -7,8 +7,11 @@
 
 import { useEffect, useState } from 'react'
 
+import type { BackgroundStats } from '@ai-ide/shared-types'
+
 import { useAi } from '../ai-store'
 import { startRun, useAgent } from '../agent-store'
+import { backgroundApi } from '../background-api'
 import { createGoal, refreshGoals, setGoalStatus, useGoals } from '../goal-store'
 
 const STATUS_TEXT: Record<string, string> = {
@@ -25,9 +28,22 @@ export function GoalPanel(): React.JSX.Element {
   const [title, setTitle] = useState('')
   const [objective, setObjective] = useState('')
   const [maxRounds, setMaxRounds] = useState('3')
+  const [stats, setStats] = useState<BackgroundStats | null>(null)
 
   useEffect(() => {
     void refreshGoals()
+  }, [])
+
+  useEffect(() => {
+    const load = (): void => {
+      void backgroundApi
+        .stats()
+        .then(setStats)
+        .catch(() => setStats(null))
+    }
+    load()
+    const timer = setInterval(load, 3000)
+    return () => clearInterval(timer)
   }, [])
 
   useEffect(() => {
@@ -65,6 +81,9 @@ export function GoalPanel(): React.JSX.Element {
       <div className="agent-run__head">
         <span className="agent-run__goal">长期目标</span>
         <span className="ai-note">{goals.loading ? '刷新中…' : `${goals.goals.length} 个`}</span>
+        <span className="ai-note" data-testid="background-stats">
+          {stats === null ? '后台：—' : `后台：排队 ${stats.queued} / 运行 ${stats.running}`}
+        </span>
       </div>
       <div className="ai-row">
         <input

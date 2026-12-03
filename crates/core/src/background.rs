@@ -56,7 +56,20 @@ pub fn enqueue_agent_start(peer: Arc<Peer>, state: Arc<AppState>, req: Request) 
     }
 }
 
-/// `(排队数, 正在执行数)`；用于诊断与后续 `background.stats`。
+/// `background.stats`：只读队列计数。
+pub async fn stats_api(peer: &Peer, req: &Request) {
+    let (queued, running) = stats();
+    peer.respond(
+        &req.id,
+        &ai_ide_protocol::dto::BackgroundStats {
+            queued: queued as u64,
+            running: running as u64,
+        },
+    )
+    .await;
+}
+
+/// `(排队数, 正在执行数)`；用于诊断与 `background.stats`。
 pub fn stats() -> (usize, usize) {
     (
         QUEUED.load(Ordering::Relaxed),

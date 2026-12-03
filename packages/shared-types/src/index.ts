@@ -23,6 +23,7 @@ export type { GoalCreateParams } from "./generated/GoalCreateParams";
 export type { GoalListParams } from "./generated/GoalListParams";
 export type { GoalListResult } from "./generated/GoalListResult";
 export type { GoalUpdateParams } from "./generated/GoalUpdateParams";
+export type { BackgroundStats } from "./generated/BackgroundStats";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -546,6 +547,9 @@ export const Methods = {
     create: "goal.create",
     list: "goal.list",
     update: "goal.update",
+  },
+  background: {
+    stats: "background.stats",
   },
   session: {
     create: "session.create",
