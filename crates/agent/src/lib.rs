@@ -61,6 +61,7 @@ pub mod permission;
 pub mod profile;
 pub mod registry;
 pub mod runner;
+pub mod skills;
 pub mod tools;
 
 #[cfg(test)]

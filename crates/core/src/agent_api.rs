@@ -885,6 +885,20 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
                 tool_call_id: None,
             });
         }
+        // P3 epic：技能目录只给能调用 `use_skill` 的预设；正文按需加载。
+        if profile.allows_tool("use_skill") {
+            let skills = ai_ide_agent::skills::discover(&workspace.root);
+            let catalog = ai_ide_agent::skills::render_catalog(&skills);
+            if !catalog.is_empty() {
+                messages.push(ChatMessage {
+                    role: ChatRole::System,
+                    content: catalog,
+                    attachments: Vec::new(),
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
+        }
     }
     if let Some(injected) = injection {
         messages.push(ChatMessage {

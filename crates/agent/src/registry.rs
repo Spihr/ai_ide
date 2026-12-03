@@ -154,6 +154,7 @@ impl ToolRegistry {
                 Box::new(tools::run_command::RunCommandTool),
                 Box::new(tools::apply_diff::ApplyDiffTool),
                 Box::new(tools::todo::TodoWriteTool),
+                Box::new(tools::skill::UseSkillTool),
             ],
             blocked: HashMap::new(),
         }
@@ -300,10 +301,10 @@ mod tests {
     use crate::testing::Sandbox;
 
     #[test]
-    fn core_registry_declares_the_nine_tools() {
+    fn core_registry_declares_the_ten_tools() {
         let registry = ToolRegistry::core();
         let names = registry.names();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
         for expected in [
             "read",
             "list",
@@ -314,6 +315,7 @@ mod tests {
             "run_command",
             "apply_diff",
             "todo_write",
+            "use_skill",
         ] {
             assert!(names.contains(&expected), "缺少工具 {expected}");
         }
@@ -329,7 +331,8 @@ mod tests {
                 "create",
                 "run_command",
                 "apply_diff",
-                "todo_write"
+                "todo_write",
+                "use_skill"
             ],
             "注册顺序即声明顺序，后续切片要追加也只能追加在末尾"
         );
@@ -403,7 +406,7 @@ mod tests {
         let registry = ToolRegistry::core();
         assert!(registry.get("edit").is_some());
         assert!(registry.get("nope").is_none());
-        assert_eq!(registry.len(), 9);
+        assert_eq!(registry.len(), 10);
         assert!(!registry.is_empty());
     }
 

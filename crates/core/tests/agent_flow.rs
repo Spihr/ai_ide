@@ -488,6 +488,12 @@ fn agent_run_persists_tool_call_and_result_pair() {
     let workspace = unique_temp_dir("ai-ide-agent-tools", "ws");
     std::fs::write(workspace.join("README.md"), "hello from mock\n").expect("写 README");
     std::fs::write(workspace.join("AGENTS.md"), "RULES-MARKER 先读 README\n").expect("写规则");
+    std::fs::create_dir_all(workspace.join(".aiide/skills/review")).expect("技能目录");
+    std::fs::write(
+        workspace.join(".aiide/skills/review/SKILL.md"),
+        "---\nname: Review\ndescription: 审查清单\n---\n先看错误处理\n",
+    )
+    .expect("写技能");
     let upstream = MockProvider::start();
     let mut core = Core::spawn(&data.root);
     let provider_id = setup_provider_at(&mut core, &upstream.base_url, "脚本化上游");
@@ -540,6 +546,11 @@ fn agent_run_persists_tool_call_and_result_pair() {
     assert!(
         bodies[0].contains("RULES-MARKER"),
         "首轮请求应注入 AGENTS.md：{}",
+        bodies[0]
+    );
+    assert!(
+        bodies[0].contains("review") && bodies[0].contains("审查清单"),
+        "首轮请求应注入技能目录：{}",
         bodies[0]
     );
     assert!(
