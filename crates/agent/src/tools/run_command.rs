@@ -165,7 +165,7 @@ impl Tool for RunCommandTool {
             spawn_reader(child.stderr.take(), Arc::clone(&stderr)),
         ];
 
-        let verdict = supervise(&mut child, pid, timeout, job)?;
+        let verdict = supervise(&mut child, pid, timeout, job, ctx.cancel)?;
         let drained = join_readers(readers, DRAIN_GRACE);
         let elapsed_ms = started.elapsed().as_millis() as u64;
 
@@ -178,8 +178,9 @@ impl Tool for RunCommandTool {
 
         let payload = json!({
             // 非零退出是「命令失败了」，不是「工具挂了」——所以这里是 ok: false 而不是错误。
-            "ok": !verdict.timed_out && exit_code == Some(0),
+            "ok": !verdict.timed_out && !verdict.cancelled && exit_code == Some(0),
             "timed_out": verdict.timed_out,
+            "cancelled": verdict.cancelled,
             "exit_code": exit_code,
             "signal": signal,
             "killed_tree": verdict.killed_tree,
@@ -263,6 +264,7 @@ fn supervise(
     pid: u32,
     timeout: Duration,
     job: JobGuard,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Verdict, AgentError> {
     let deadline = Instant::now() + timeout;
     loop {
@@ -273,6 +275,17 @@ fn supervise(
                 status: Some(status),
                 timed_out: false,
                 killed_tree: false,
+                cancelled: false,
+            });
+        }
+        if cancel.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+            let killed_tree = kill_tree(child, pid, job);
+            let status = child.wait().ok();
+            return Ok(Verdict {
+                status,
+                timed_out: false,
+                killed_tree,
+                cancelled: true,
             });
         }
         if Instant::now() >= deadline {
@@ -283,6 +296,7 @@ fn supervise(
                 status,
                 timed_out: true,
                 killed_tree,
+                cancelled: false,
             });
         }
         thread::sleep(POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now())));
@@ -300,6 +314,7 @@ struct Verdict {
     status: Option<ExitStatus>,
     timed_out: bool,
     killed_tree: bool,
+    cancelled: bool,
 }
 
 /// 退出码与信号：被信号 / 杀树干掉时可能压根没有退出码，
@@ -746,6 +761,35 @@ mod tests {
     // ---------------------------------------------------------- 超时与杀树
 
     #[cfg(windows)]
+    #[test]
+    fn cancel_kills_a_long_command_before_its_timeout() {
+        let sandbox = Sandbox::new("run-cancel");
+        let (exe, argv) = self_command("spawn_target_idle");
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let ctx = sandbox.ctx().with_cancel(&flag);
+        let flag_for_thread = std::sync::Arc::clone(&flag);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            flag_for_thread.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+
+        let started = Instant::now();
+        let out = RunCommandTool
+            .call(
+                &ctx,
+                &json!({"cmd": exe, "args": argv, "timeout_ms": 30_000}),
+            )
+            .expect("取消走正常结果，不是工具错误");
+        let value = result_of(&out);
+        assert_eq!(value["cancelled"], true);
+        assert_eq!(value["timed_out"], false);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "取消应在几百毫秒内杀掉命令，实际 {:?}",
+            started.elapsed()
+        );
+    }
+
     #[test]
     fn times_out_and_kills_the_grandchildren_too() {
         let sandbox = Sandbox::new("run-tree");

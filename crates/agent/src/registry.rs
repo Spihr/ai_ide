@@ -26,6 +26,8 @@ pub struct ToolContext<'a> {
     pub workspace_id: &'a str,
     /// 编排能力；只有 `orchestrator` 预设的运行会注入。
     pub orchestrator: Option<&'a dyn Orchestrator>,
+    /// 本次运行的取消旗标（P2-04）；长命令轮询它提前杀树。
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 impl<'a> ToolContext<'a> {
@@ -36,7 +38,15 @@ impl<'a> ToolContext<'a> {
             root: &workspace.root,
             workspace_id: &workspace.id,
             orchestrator: None,
+            cancel: None,
         }
+    }
+
+    /// 注入取消旗标（P2-04）。
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: &'a std::sync::atomic::AtomicBool) -> Self {
+        self.cancel = Some(cancel);
+        self
     }
 
     /// 注入编排能力（P1-05）。

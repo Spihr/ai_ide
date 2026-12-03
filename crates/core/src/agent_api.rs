@@ -1657,7 +1657,7 @@ async fn run_loop(
         }
     };
 
-    let tool_ctx = ToolContext::new(workspace);
+    let tool_ctx = ToolContext::new(workspace).with_cancel(ctx.cancelled.as_ref());
     let tool_ctx = match orchestrator.as_ref() {
         Some(orchestrator) => tool_ctx.with_orchestrator(orchestrator),
         None => tool_ctx,
