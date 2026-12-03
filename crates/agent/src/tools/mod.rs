@@ -22,8 +22,11 @@ pub mod todo;
 pub mod write;
 
 use crate::error::AgentError;
+use ai_ide_workspace::fs_ops;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fs::OpenOptions;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
@@ -34,9 +37,77 @@ use std::time::{Duration, Instant};
 /// 写完后若没有等待者就回收，避免长期运行积累无用的 `PathBuf`。
 static WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
+const CROSS_PROCESS_STALE: Duration = Duration::from_secs(600);
 
 fn write_locks() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> {
     WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// 跨进程锁文件句柄；Drop 时删除。
+struct CrossProcessLock {
+    path: PathBuf,
+}
+
+impl Drop for CrossProcessLock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn cross_lock_dir() -> PathBuf {
+    std::env::temp_dir().join("ai-ide-write-locks")
+}
+
+fn acquire_cross_process(tool: &str, target: &Path) -> Result<CrossProcessLock, AgentError> {
+    let dir = cross_lock_dir();
+    std::fs::create_dir_all(&dir).map_err(|err| AgentError::ToolFailed {
+        tool: tool.to_string(),
+        message: format!("创建跨进程写锁目录失败：{err}"),
+    })?;
+    let hash = fs_ops::hash_bytes(target.to_string_lossy().as_bytes());
+    let lock_path = dir.join(format!("{hash}.lock"));
+    let deadline = Instant::now() + WRITE_LOCK_TIMEOUT;
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                let _ = writeln!(
+                    file,
+                    "pid={} target={}",
+                    std::process::id(),
+                    target.display()
+                );
+                return Ok(CrossProcessLock { path: lock_path });
+            }
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                let stale = std::fs::metadata(&lock_path)
+                    .and_then(|meta| meta.modified())
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > CROSS_PROCESS_STALE);
+                if stale {
+                    let _ = std::fs::remove_file(&lock_path);
+                    continue;
+                }
+                if Instant::now() >= deadline {
+                    return Err(AgentError::WriteLocked {
+                        tool: tool.to_string(),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(err) => {
+                return Err(AgentError::ToolFailed {
+                    tool: tool.to_string(),
+                    message: format!("创建跨进程写锁失败：{err}"),
+                });
+            }
+        }
+    }
 }
 
 fn acquire_file_lock(path: &Path) -> Arc<Mutex<()>> {
@@ -68,7 +139,16 @@ pub(crate) fn with_write_lock<T>(
     loop {
         match lock.try_lock() {
             Ok(guard) => {
+                let cross = match acquire_cross_process(tool, path) {
+                    Ok(lock) => lock,
+                    Err(err) => {
+                        drop(guard);
+                        release_file_lock(path, &lock);
+                        return Err(err);
+                    }
+                };
                 let result = operation();
+                drop(cross);
                 drop(guard);
                 release_file_lock(path, &lock);
                 return result;
@@ -230,5 +310,63 @@ impl<'a> Args<'a> {
             tool: self.tool.to_string(),
             reason: format!("参数 `{key}` {reason}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    fn target() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("ai-ide-cross-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        dir.join("shared.txt")
+    }
+
+    /// 子进程入口：拿住跨进程锁并打印 LOCKED，供父进程判断「锁已生效」。
+    #[test]
+    #[ignore]
+    fn hold_write_lock_child() {
+        let target = PathBuf::from(std::env::var("AIIDE_LOCK_TARGET").expect("target"));
+        let _ = with_write_lock("write", &target, || {
+            println!("LOCKED");
+            std::io::stdout().flush().expect("flush");
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(())
+        });
+    }
+
+    #[test]
+    fn cross_process_lock_serializes_two_processes() {
+        let target = target();
+        let mut child = Command::new(std::env::current_exe().expect("current exe"))
+            .args(["--ignored", "--nocapture", "hold_write_lock_child"])
+            .env("AIIDE_LOCK_TARGET", &target)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("启动子进程");
+        let stdout = child.stdout.take().expect("stdout");
+        let mut lines = BufReader::new(stdout).lines();
+        let mut locked = false;
+        for line in lines.by_ref() {
+            if line.expect("读子进程输出").trim() == "LOCKED" {
+                locked = true;
+                break;
+            }
+        }
+        assert!(locked, "子进程应先拿到锁");
+
+        let started = Instant::now();
+        with_write_lock("write", &target, || Ok(())).expect("父进程最终应拿到锁");
+        assert!(
+            started.elapsed() >= Duration::from_millis(300),
+            "父进程应等待子进程释放锁，实际 {:?}",
+            started.elapsed()
+        );
+        let status = child.wait().expect("等待子进程");
+        assert!(status.success(), "子进程应正常退出");
+        let _ = std::fs::remove_dir_all(target.parent().expect("parent"));
     }
 }
