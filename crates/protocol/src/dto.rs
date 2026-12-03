@@ -3544,6 +3544,10 @@ pub struct McpToolInfo {
     pub description: Option<String>,
     /// 入参 JSON Schema，原样透传。
     pub input_schema: serde_json::Value,
+    /// MCP 行为标注（如 `readOnlyHint`），原样透传；缺省为未声明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub annotations: Option<serde_json::Value>,
 }
 
 /// `mcp.connect` 响应结果。

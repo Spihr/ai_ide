@@ -470,6 +470,7 @@ fn info_of(server: &str, tools: &[McpTool]) -> Vec<McpToolInfo> {
             server: server.to_string(),
             description: tool.description.clone(),
             input_schema: tool.input_schema.clone(),
+            annotations: tool.annotations.clone(),
         })
         .collect();
     infos.sort_by(|left, right| left.name.cmp(&right.name));

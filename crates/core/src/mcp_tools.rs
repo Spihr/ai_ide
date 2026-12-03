@@ -42,12 +42,40 @@ impl McpToolBridge {
     }
 }
 
+/// 已连接 MCP Server 中声明了 `readOnlyHint: true` 的工具全名。
+///
+/// 只用于把「并行调度」与「审批直通」的只读集合扩大；未声明/声明 false 的一律
+/// 保守串行、照常审批。
+pub fn read_tool_names(manager: &McpManager) -> Vec<String> {
+    manager
+        .tool_infos(None)
+        .into_iter()
+        .filter(|info| {
+            info.annotations
+                .as_ref()
+                .and_then(|annotations| annotations.get("readOnlyHint"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .map(|info| info.namespaced_name)
+        .collect()
+}
+
 impl Tool for McpToolBridge {
     // `Tool::name` 是注册表的键，必须是命名空间名而不是裸名——这里刻意与字段
     // `info.name`（Server 侧原名）不同，故关掉这条 getter 命名检查。
     #[allow(clippy::misnamed_getters)]
     fn name(&self) -> &str {
         &self.info.namespaced_name
+    }
+
+    fn read_only(&self) -> bool {
+        self.info
+            .annotations
+            .as_ref()
+            .and_then(|annotations| annotations.get("readOnlyHint"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 
     fn description(&self) -> &str {
@@ -128,6 +156,7 @@ mod tests {
                 "properties": { "path": { "type": "string" } },
                 "required": ["path"]
             }),
+            annotations: None,
         }
     }
 

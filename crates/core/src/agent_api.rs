@@ -1679,6 +1679,10 @@ async fn run_loop(
             accept_edits = value == "auto";
         }
     }
+    let mut read_tools = crate::plugin_tools::read_tool_names(&ctx.plugins);
+    if let Some(mcp) = &ctx.mcp {
+        read_tools.extend(crate::mcp_tools::read_tool_names(mcp));
+    }
     let gate = PermissionGate::with_decider(PeerDecider {
         peer: Arc::clone(&ctx.peer),
         hub: Arc::clone(&ctx.hub),
@@ -1687,7 +1691,7 @@ async fn run_loop(
         deny: ctx.override_rules.deny_tools.clone(),
         seq: AtomicU64::new(1),
     })
-    .with_extra_read_tools(crate::plugin_tools::read_tool_names(&ctx.plugins))
+    .with_extra_read_tools(read_tools)
     .with_accept_edits(accept_edits)
     .with_timeout(APPROVAL_TIMEOUT);
 

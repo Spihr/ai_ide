@@ -27,4 +27,8 @@ description?: string,
 /**
  * 入参 JSON Schema，原样透传。
  */
-input_schema: JsonValue, };
+input_schema: JsonValue, 
+/**
+ * MCP 行为标注（如 `readOnlyHint`），原样透传；缺省为未声明。
+ */
+annotations?: JsonValue, };
