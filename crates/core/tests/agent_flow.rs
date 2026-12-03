@@ -995,36 +995,49 @@ fn agent_run_advances_goal_rounds() {
     );
     let goal_id = created["goal_id"].as_str().expect("goal_id");
 
-    for round in 1..=2 {
-        let started = core.ok(
-            "agent.start",
-            json!({
-                "session_id": null,
-                "model_ref": { "provider_id": provider_id, "model_id": MODEL },
-                "goal": "读 README",
-                "mode": "agent",
-                "context_refs": [],
-                "max_steps": 2,
-                "goal_id": goal_id,
-            }),
-        );
-        let run_id = started["run_id"].as_str().expect("run_id").to_string();
-        let finished = wait_finished_for(&mut core, &run_id);
-        assert_eq!(finished["status"], json!("completed"));
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "读 README",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+            "goal_id": goal_id,
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    // 第二轮由 core 的后台续跑队列自己发起：等 goal 到 completed，再确认确实有第二条 run。
+    let mut goal = Value::Null;
+    for _ in 0..100 {
         let listed = core.ok("goal.list", json!({ "limit": 10 }));
-        let goal = listed["goals"]
+        if let Some(item) = listed["goals"]
             .as_array()
             .expect("goals")
             .iter()
             .find(|goal| goal["goal_id"] == json!(goal_id))
-            .cloned()
-            .expect("goal");
-        assert_eq!(goal["rounds"], json!(round));
-        assert_eq!(
-            goal["status"],
-            json!(if round == 1 { "active" } else { "completed" })
-        );
+        {
+            if item["status"] == json!("completed") {
+                goal = item.clone();
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    assert_eq!(goal["rounds"], json!(2));
+    assert_eq!(goal["status"], json!("completed"));
+
+    let listed = core.ok("agent.list", json!({ "limit": 10 }));
+    let runs = listed["runs"].as_array().expect("runs");
+    assert!(
+        runs.len() >= 2,
+        "自动续跑应至少产生两条 run：{}",
+        runs.len()
+    );
 
     let _ = std::fs::remove_dir_all(&workspace);
 }

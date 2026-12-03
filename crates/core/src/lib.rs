@@ -221,7 +221,7 @@ pub async fn run() -> Result<()> {
                 let peer = Arc::clone(&peer);
                 let state = Arc::clone(&state);
                 inflight.spawn(async move {
-                    dispatch::handle_line(&peer, &state, &line).await;
+                    dispatch::handle_line(&peer, state, &line).await;
                 });
             }
             Ok(None) => {

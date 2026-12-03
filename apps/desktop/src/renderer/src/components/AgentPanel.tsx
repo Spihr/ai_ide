@@ -12,7 +12,7 @@
  * 外壳不提供绕过闸门的开关。
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
 
@@ -20,8 +20,6 @@ import { useAi } from '../ai-store'
 import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
 import { parseSlashCommand } from '../agent-slash-command'
 import { agentApi } from '../agent-api'
-import { goalApi } from '../goal-api'
-import { nextGoalRun } from '../goal-auto'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
@@ -57,7 +55,6 @@ export function AgentPanel(): React.JSX.Element {
   const [skillId, setSkillId] = useState('')
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
-  const autoContinued = useRef(new Set<string>())
 
   const loadSkills = useCallback(() => {
     void agentApi
@@ -89,32 +86,6 @@ export function AgentPanel(): React.JSX.Element {
     (skills.length === 0 || skills.some((skill) => skill.id === skillId))
       ? skillId
       : ''
-
-  useEffect(() => {
-    // P4-01：外壳侧自动续跑。只在面板打开时生效；目标状态与轮次由内核记账。
-    for (const run of agent.runs) {
-      if (run.status !== 'done' || run.outcome !== 'completed' || run.goalId === undefined) {
-        continue
-      }
-      if (autoContinued.current.has(run.runId) || ai.selectedModel === null) continue
-      autoContinued.current.add(run.runId)
-      void goalApi
-        .list('active')
-        .then((result) => {
-          const goal = nextGoalRun(run, result.goals)
-          if (goal === null) return
-          void startRun({
-            goal: goal.objective,
-            modelRef: ai.selectedModel,
-            chips: [],
-            profileId: run.profileId,
-            skillId: run.skillId,
-            goalId: run.goalId
-          })
-        })
-        .catch(() => undefined)
-    }
-  }, [agent.runs, ai.selectedModel])
 
   const start = (): void => {
     const command = parseSlashCommand(goal, skills)

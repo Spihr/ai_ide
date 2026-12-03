@@ -847,7 +847,7 @@ async fn persist_outcome(ctx: &RunCtx, outcome: &RunOutcome) {
 // agent.start
 // ---------------------------------------------------------------------------
 
-pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
+pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
     let params: AgentStartParams = match parse_params(req.params.as_ref()) {
         Ok(params) => params,
         Err(err) => return peer.respond_error(&req.id, &err).await,
@@ -1205,6 +1205,8 @@ pub async fn start(peer: &Peer, state: &AppState, req: &Request) {
         ),
         profile,
         goal_id,
+        skill_id: params.skill_id.clone(),
+        state: Some(Arc::clone(&state)),
         override_rules: params.permissions_override.clone().unwrap_or_default(),
         steps,
         cancelled,
@@ -1510,6 +1512,10 @@ struct RunCtx {
     profile: AgentProfile,
     /// 关联的长期目标（P4-01）：成功结束后推进轮次，达到上限自动 completed。
     goal_id: Option<String>,
+    /// 本次运行使用的技能：自动续跑沿用，避免下一轮丢掉技能。
+    skill_id: Option<String>,
+    /// 根运行的 AppState；自动续跑要复用它重新走 `agent.start`。子 run 为 None。
+    state: Option<Arc<AppState>>,
     model_ref: ModelRef,
     /// 子 run 覆盖模型时按 provider_id 重新取用（P1-05）。
     llm: Option<Arc<LlmRuntime>>,
@@ -1623,6 +1629,8 @@ pub(crate) fn spawn_child(
         parent_run_id: Some(context.parent_run_id.clone()),
         profile: profile.clone(),
         goal_id: None,
+        skill_id: None,
+        state: None,
         model_ref: model_ref.clone(),
         llm: context.llm.clone(),
         mode: AgentMode::Agent,
@@ -1753,6 +1761,36 @@ async fn drive_run(
         if let (Some(store), Some(goal_id)) = (&ctx.store, ctx.goal_id.as_deref()) {
             if let Err(err) = store.advance_goal(goal_id, &ctx.run_id).await {
                 warn!(goal_id, run_id = %ctx.run_id, error = %err, "目标轮次推进失败");
+            } else if let Ok(Some(goal)) = store.get_goal(goal_id).await {
+                if goal.status == "active" && goal.rounds < goal.max_rounds {
+                    if let Some(state) = ctx.state.clone() {
+                        let peer = Arc::clone(&ctx.peer);
+                        let params = AgentStartParams {
+                            session_id: ctx.session_id.clone(),
+                            model_ref: ctx.model_ref.clone(),
+                            goal: goal.objective.clone(),
+                            mode: ctx.mode,
+                            context_refs: Vec::new(),
+                            max_steps: None,
+                            permissions_override: Some(ctx.override_rules.clone()),
+                            workspace_id: None,
+                            profile_id: Some(ctx.profile_id.clone()),
+                            history_limit: None,
+                            skill_id: ctx.skill_id.clone(),
+                            goal_id: Some(goal.id.clone()),
+                        };
+                        let Ok(value) = serde_json::to_value(params) else {
+                            return;
+                        };
+                        let req = Request {
+                            jsonrpc: "2.0".to_string(),
+                            id: format!("goal-auto-{}", uuid::Uuid::new_v4()),
+                            method: methods::agent::START.to_string(),
+                            params: Some(value),
+                        };
+                        crate::dispatch::enqueue_auto_start(peer, state, req);
+                    }
+                }
             }
         }
     }

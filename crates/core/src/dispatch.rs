@@ -33,10 +33,31 @@ use ai_ide_protocol::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::{Arc, OnceLock};
 use tracing::{debug, info, warn};
 
+/// 后台续跑队列（P4-01）：运行收尾把「下一次 agent.start」投进来，由独立 worker
+/// 重走标准启动路径，避免在 `drive_run` 的 future 里递归调用 `start`。
+type AutoStartRequest = (Arc<Peer>, Arc<AppState>, Request);
+
+static AUTO_START_QUEUE: OnceLock<tokio::sync::mpsc::UnboundedSender<AutoStartRequest>> =
+    OnceLock::new();
+
+pub fn enqueue_auto_start(peer: Arc<Peer>, state: Arc<AppState>, req: Request) {
+    let sender = AUTO_START_QUEUE.get_or_init(|| {
+        let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<AutoStartRequest>();
+        tokio::spawn(async move {
+            while let Some((peer, state, req)) = receiver.recv().await {
+                agent_api::start(&peer, state, &req).await;
+            }
+        });
+        sender
+    });
+    let _ = sender.send((peer, state, req));
+}
+
 /// 处理一行 NDJSON。
-pub async fn handle_line(peer: &Peer, state: &AppState, line: &str) {
+pub async fn handle_line(peer: &Peer, state: Arc<AppState>, line: &str) {
     let incoming = match decode(line) {
         Ok(incoming) => incoming,
         Err(err) => {
@@ -48,12 +69,12 @@ pub async fn handle_line(peer: &Peer, state: &AppState, line: &str) {
     };
 
     match incoming {
-        Incoming::Request(req) => handle_request(peer, state, req).await,
-        Incoming::Notification(notif) => handle_notification(peer, state, notif).await,
+        Incoming::Request(req) => handle_request(peer, &state, req).await,
+        Incoming::Notification(notif) => handle_notification(peer, &state, notif).await,
     }
 }
 
-async fn handle_request(peer: &Peer, state: &AppState, req: Request) {
+async fn handle_request(peer: &Peer, state: &Arc<AppState>, req: Request) {
     peer.begin_request();
     let method = req.method.clone();
     debug!(id = %req.id, method = %method, "收到请求");
@@ -112,7 +133,7 @@ async fn handle_request(peer: &Peer, state: &AppState, req: Request) {
         methods::inline_edit::PROPOSE => inline_edit_api::propose(peer, state, &req).await,
 
         // Agent 运行时（M4）
-        methods::agent::START => agent_api::start(peer, state, &req).await,
+        methods::agent::START => agent_api::start(peer, Arc::clone(state), &req).await,
         methods::agent::STOP => agent_api::stop(peer, state, &req).await,
         methods::agent::DECIDE => agent_api::decide(peer, state, &req).await,
         // M9 P0：运行树查询（只读）
