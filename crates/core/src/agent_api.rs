@@ -389,11 +389,12 @@ impl AgentHub {
         let deadline = std::time::Instant::now() + timeout;
         let mut results = self.results.lock().unwrap_or_else(|err| err.into_inner());
         loop {
-            if let Some(result) = results
-                .values()
-                .find(|result| result.parent_run_id.as_deref() == Some(parent_run_id))
-            {
-                return Some(result.clone());
+            let ready = results
+                .iter()
+                .find(|(_, result)| result.parent_run_id.as_deref() == Some(parent_run_id))
+                .map(|(id, _)| id.clone());
+            if let Some(id) = ready {
+                return results.remove(&id);
             }
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
             if remaining.is_zero() {

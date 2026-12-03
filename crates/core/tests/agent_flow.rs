@@ -369,21 +369,30 @@ fn orchestration_frames(body: &str) -> Vec<Value> {
         .filter_map(|message| message["content"].as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let last_tool = messages
-        .iter()
-        .rev()
-        .find(|message| message["role"] == json!("tool"))
-        .and_then(|message| message["content"].as_str())
-        .unwrap_or_default();
 
     if system.contains("只读探索 Agent") {
         return text_frames("子 Agent 找到了入口：src/main.ts:12");
     }
-    if last_tool.contains("<child") {
-        return text_frames("父 Agent 已收到子 Agent 摘要");
+    let tool_text = messages
+        .iter()
+        .filter(|message| message["role"] == json!("tool"))
+        .filter_map(|message| message["content"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let spawned = tool_text.matches("<spawned").count();
+    let children_done = tool_text.matches("<child").count();
+    if children_done >= 2 {
+        return text_frames("父 Agent 已收到两个子 Agent 摘要");
     }
-    if last_tool.contains("<spawned") {
+    if spawned >= 2 {
         return tool_frames("call-wait", "wait_agent", "{}");
+    }
+    if spawned == 1 {
+        return tool_frames(
+            "call-spawn-2",
+            "spawn_agent",
+            r#"{"profile_id":"explore","goal":"找测试"}"#,
+        );
     }
     tool_frames(
         "call-spawn",
@@ -787,9 +796,9 @@ fn run_tree_survives_core_restart() {
     assert_eq!(got["run"]["status"], json!("completed"));
     assert_eq!(got["run"]["goal"], json!("重启前跑一次"));
     let children = got["children"].as_array().expect("children");
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0]["parent_run_id"], json!(parent));
-    assert_eq!(children[0]["status"], json!("completed"));
+    assert_eq!(children.len(), 2);
+    assert!(children.iter().all(|child| child["parent_run_id"] == json!(parent)));
+    assert!(children.iter().all(|child| child["status"] == json!("completed")));
 
     let runs = restarted.ok("agent.list", json!({ "limit": 20 }));
     assert!(runs["runs"].as_array().expect("runs").len() >= 2);
@@ -797,8 +806,9 @@ fn run_tree_survives_core_restart() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P1-05 / P3-02：Lead 连续派两个 explore，再分别 wait，最后带两份摘要收尾。
 #[test]
-fn lead_model_spawns_and_waits_for_child() {
+fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");
     let workspace = unique_temp_dir("ai-ide-agent-orchestration", "ws");
     let upstream = MockProvider::start_orchestration();
@@ -814,7 +824,10 @@ fn lead_model_spawns_and_waits_for_child() {
     let parent = started["run_id"].as_str().expect("parent run").to_string();
     let finished = wait_finished_for(&mut core, &parent);
     assert_eq!(finished["status"], json!("completed"));
-    assert_eq!(finished["summary"], json!("父 Agent 已收到子 Agent 摘要"));
+    assert_eq!(
+        finished["summary"],
+        json!("父 Agent 已收到两个子 Agent 摘要")
+    );
 
     let events = core.events();
     let child_started = events
@@ -846,10 +859,17 @@ fn lead_model_spawns_and_waits_for_child() {
 
     let got = core.ok("agent.get", json!({ "run_id": parent }));
     let children = got["children"].as_array().expect("children");
-    assert_eq!(children.len(), 1);
-    assert_eq!(children[0]["run_id"], json!(child));
-    assert_eq!(children[0]["profile_id"], json!("explore"));
-    assert_eq!(children[0]["status"], json!("completed"));
+    assert_eq!(children.len(), 2);
+    assert!(children
+        .iter()
+        .all(|child| child["profile_id"] == json!("explore")));
+    assert!(children
+        .iter()
+        .all(|child| child["status"] == json!("completed")));
+    assert!(
+        children.iter().any(|item| item["run_id"] == json!(child)),
+        "第一个子 run 应在树里"
+    );
 
     let _ = std::fs::remove_dir_all(&workspace);
 }
