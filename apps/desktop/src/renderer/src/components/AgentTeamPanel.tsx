@@ -140,6 +140,17 @@ export function AgentTeamPanel(): React.JSX.Element {
               ))}
             </ul>
           ) : null}
+          {selected.plan && selected.plan.length > 0 ? (
+            <ul className="team-detail__tools" data-testid="team-plan">
+              {selected.plan.map((task) => (
+                <li key={task.id}>
+                  {task.status === 'done' ? '✓' : task.status === 'in_progress' ? '▶' : '·'}{' '}
+                  {task.title}
+                  {task.owner ? `（${task.owner}）` : ''}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {selected.summary ? <div className="team-detail__summary">{selected.summary}</div> : null}
         </div>
       ) : null}

@@ -18,6 +18,7 @@ pub mod grep;
 pub mod list;
 pub mod read;
 pub mod run_command;
+pub mod todo;
 pub mod write;
 
 use crate::error::AgentError;

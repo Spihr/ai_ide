@@ -29,6 +29,7 @@ import {
   type AgentStartedEvent,
   type AgentStepEvent,
   type AgentStepPhase,
+  type AgentTask,
   type AgentToolCallEvent,
   type AgentToolResultEvent,
   type ApprovalDecision,
@@ -135,6 +136,8 @@ export interface AgentRun {
   tools: AgentToolView[]
   /** 收尾一句话（模型总结或失败原因）。 */
   summary: string | null
+  /** P2-05 计划（`todo_write` 最近一次）。 */
+  plan?: AgentTask[]
   /** 用户已按「停止」，等内核的 `agent.finished` 收口。 */
   stopping: boolean
 }
@@ -212,6 +215,7 @@ function viewToRun(view: AgentRunView): AgentRun {
     steps: view.steps,
     tools: [],
     summary: view.summary,
+    plan: view.plan,
     stopping: false
   }
 }

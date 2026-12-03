@@ -199,7 +199,7 @@ pub fn builtin_profiles() -> Vec<AgentProfile> {
             description: "规划：只读代码，输出步骤、依赖与风险".to_string(),
             system_prompt: plan_prompt.to_string(),
             model: None,
-            tool_filter: ToolFilter::only(&["read", "list", "grep"]),
+            tool_filter: ToolFilter::only(&["read", "list", "grep", "todo_write"]),
             permission: PermissionMode::ReadOnly,
             orchestrator: false,
             limits: RunLimits::new(12, 24),
@@ -285,6 +285,10 @@ mod tests {
             assert!(!profile.allows_tool("spawn_agent"), "{id} 不应能派生");
             assert_eq!(profile.permission, PermissionMode::ReadOnly);
         }
+        assert!(profile("plan").expect("plan").allows_tool("todo_write"));
+        assert!(!profile("explore")
+            .expect("explore")
+            .allows_tool("todo_write"));
     }
 
     #[test]

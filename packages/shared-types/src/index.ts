@@ -188,6 +188,7 @@ export type { AgentGetResult } from "./generated/AgentGetResult";
 export type { AgentSendParams } from "./generated/AgentSendParams";
 export type { AgentSendResult } from "./generated/AgentSendResult";
 export type { AgentMessageEvent } from "./generated/AgentMessageEvent";
+export type { AgentPlanEvent } from "./generated/AgentPlanEvent";
 export type { AgentStartedEvent } from "./generated/AgentStartedEvent";
 export type { AgentStepPhase } from "./generated/AgentStepPhase";
 export type { AgentStepEvent } from "./generated/AgentStepEvent";
@@ -640,6 +641,7 @@ export const Methods = {
     agentToolCall: "agent.tool_call",
     agentToolResult: "agent.tool_result",
     agentMessage: "agent.message",
+    agentPlan: "agent.plan",
     terminalData: "terminal.data",
     terminalExit: "terminal.exit",
     // 诊断是**推送**而非拉取：打开文件后语言服务器随时可能重算，外壳不能靠轮询

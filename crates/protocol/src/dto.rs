@@ -1620,6 +1620,9 @@ pub struct AgentRunView {
     pub usage: Option<serde_json::Value>,
     #[serde(default)]
     pub artifacts: Vec<AgentArtifact>,
+    /// 计划（`todo_write` 最近一次写入）；空表示没有计划。
+    #[serde(default)]
+    pub plan: Vec<AgentTask>,
     /// 创建时刻（Unix 毫秒）。
     #[ts(type = "number")]
     pub created_at_ms: i64,
@@ -1694,6 +1697,15 @@ pub struct AgentMessageEvent {
     /// 目标 run id。
     pub to: String,
     pub text: String,
+}
+
+/// `agent.plan` 事件：模型通过 `todo_write` 更新了计划（P2-05）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct AgentPlanEvent {
+    pub run_id: String,
+    pub seq: u64,
+    pub tasks: Vec<AgentTask>,
 }
 
 /// `agent.started` 事件载荷：运行已受理。

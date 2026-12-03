@@ -5,12 +5,13 @@
 //! 循环解耦，工具执行不会被事件 IO 拖慢；通道关闭（运行结束）时任务自然退出。
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ai_ide_agent::{RunEventSink, StepPhase};
 use ai_ide_protocol::dto::{
-    AgentStepEvent, AgentStepPhase, AgentToolCallEvent, AgentToolResultEvent,
+    AgentPlanEvent, AgentStepEvent, AgentStepPhase, AgentTask, AgentToolCallEvent,
+    AgentToolResultEvent,
 };
 use ai_ide_protocol::methods;
 use serde_json::Value;
@@ -27,6 +28,8 @@ pub struct RunEvents {
     sender: tokio::sync::mpsc::UnboundedSender<(String, Value)>,
     run_id: String,
     seq: AtomicU64,
+    /// 最近一次 `todo_write` 的计划；core 在运行结束后落 `plan_json`。
+    plan: Arc<Mutex<Vec<AgentTask>>>,
 }
 
 impl RunEvents {
@@ -41,7 +44,13 @@ impl RunEvents {
             sender,
             run_id: run_id.into(),
             seq: AtomicU64::new(1),
+            plan: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// 共享计划句柄：调用方在运行结束后读取并落库。
+    pub fn plan_handle(&self) -> Arc<Mutex<Vec<AgentTask>>> {
+        Arc::clone(&self.plan)
     }
 
     fn next_seq(&self) -> u64 {
@@ -117,6 +126,19 @@ impl RunEventSink for RunEvents {
         match serde_json::to_value(payload) {
             Ok(value) => self.emit(methods::event::AGENT_TOOL_RESULT, value),
             Err(err) => warn!(run_id = %self.run_id, error = %err, "agent.tool_result 序列化失败"),
+        }
+    }
+
+    fn plan(&self, tasks: &[AgentTask]) {
+        *self.plan.lock().unwrap_or_else(|err| err.into_inner()) = tasks.to_vec();
+        let payload = AgentPlanEvent {
+            run_id: self.run_id.clone(),
+            seq: self.next_seq(),
+            tasks: tasks.to_vec(),
+        };
+        match serde_json::to_value(payload) {
+            Ok(value) => self.emit(methods::event::AGENT_PLAN, value),
+            Err(err) => warn!(run_id = %self.run_id, error = %err, "agent.plan 序列化失败"),
         }
     }
 }

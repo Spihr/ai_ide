@@ -713,6 +713,48 @@ fn agent_send_injects_into_a_live_run() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 #[test]
+fn plan_profile_writes_todo_and_emits_agent_plan() {
+    let data = TempDataDir::new("agent-plan");
+    let workspace = unique_temp_dir("ai-ide-agent-plan", "ws");
+    let upstream = MockProvider::start_with(
+        "todo_write",
+        json!({
+            "tasks": [
+                { "title": "读入口", "status": "in_progress" },
+                { "title": "写总结" }
+            ]
+        }),
+    );
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "计划脚本上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+
+    let started = start_agent_with_profile(&mut core, &provider_id, "plan", "先列计划");
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    let plan = core
+        .events()
+        .iter()
+        .find(|event| event["method"] == json!("agent.plan"))
+        .expect("应发 agent.plan");
+    assert_eq!(plan["params"]["run_id"], json!(run_id));
+    assert_eq!(plan["params"]["tasks"].as_array().expect("tasks").len(), 2);
+
+    let got = core.ok("agent.get", json!({ "run_id": run_id }));
+    let persisted = got["run"]["plan"].as_array().expect("plan");
+    assert_eq!(persisted.len(), 2);
+    assert_eq!(persisted[0]["title"], json!("读入口"));
+    assert_eq!(persisted[0]["status"], json!("in_progress"));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
+#[test]
 fn lead_model_spawns_and_waits_for_child() {
     let data = TempDataDir::new("agent-orchestration");
     let workspace = unique_temp_dir("ai-ide-agent-orchestration", "ws");

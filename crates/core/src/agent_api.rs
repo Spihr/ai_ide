@@ -1156,6 +1156,7 @@ fn to_run_view(run: &ai_ide_store::AgentRun) -> AgentRunView {
         steps: run.steps,
         usage: run.usage.clone(),
         artifacts: run.artifacts.clone(),
+        plan: run.plan.clone(),
         created_at_ms: run.created_at,
         finished_at_ms: run.finished_at,
     }
@@ -1662,6 +1663,7 @@ async fn run_loop(
         None => tool_ctx,
     };
     let events = crate::agent_events::RunEvents::new(Arc::clone(&ctx.peer), &ctx.run_id);
+    let plan = events.plan_handle();
     let mut runner = AgentLoop::new(model, &registry)
         .with_gate(&gate)
         .with_limits(ctx.limits)
@@ -1680,6 +1682,16 @@ async fn run_loop(
     // 「检查点定稿」之前能让审计与消息的顺序更接近真实发生顺序。
     if let Ok(outcome) = &outcome {
         persist_outcome(ctx, outcome).await;
+    }
+
+    // P2-05：计划事件已经实时推送；运行结束后把最后一份计划落到 `agent_run.plan_json`。
+    if let Some(store) = &ctx.store {
+        let tasks = plan.lock().unwrap_or_else(|err| err.into_inner()).clone();
+        if !tasks.is_empty() {
+            if let Err(err) = store.update_agent_run_plan(&ctx.run_id, &tasks).await {
+                warn!(run_id = %ctx.run_id, error = %err, "Agent 计划落库失败");
+            }
+        }
     }
 
     // 收工即定稿：把这一轮改过的文件落成一份检查点，并留一条审计。

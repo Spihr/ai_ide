@@ -376,6 +376,8 @@ pub mod event {
     pub const AGENT_TOOL_RESULT: &str = "agent.tool_result";
     /// 一条消息被投递给运行（M9 P1-06）。
     pub const AGENT_MESSAGE: &str = "agent.message";
+    /// 计划更新（M9 P2-05）。
+    pub const AGENT_PLAN: &str = "agent.plan";
 
     /// 终端有输出可读（M6），`data` 为 base64 原始字节。
     pub const TERMINAL_DATA: &str = "terminal.data";
@@ -845,6 +847,7 @@ mod tests {
             event::AGENT_APPROVAL_REQUIRED,
             event::AGENT_FINISHED,
             event::AGENT_MESSAGE,
+            event::AGENT_PLAN,
             event::TERMINAL_DATA,
             event::TERMINAL_EXIT,
             event::LSP_DIAGNOSTICS,

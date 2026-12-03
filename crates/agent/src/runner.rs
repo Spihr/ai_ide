@@ -634,6 +634,13 @@ impl<'a> AgentLoop<'a> {
                                 started.elapsed(),
                                 None,
                             );
+                            if call.name == "todo_write" {
+                                if let Ok(args) = serde_json::from_str::<Value>(&call.arguments) {
+                                    if let Ok(tasks) = crate::tools::todo::parse_plan(&args) {
+                                        events.plan(&tasks);
+                                    }
+                                }
+                            }
                         }
                         results.push(outcome.into_message(&call.id));
                     }
@@ -1070,7 +1077,7 @@ mod tests {
             .unwrap();
 
         let request = model.last_request();
-        assert_eq!(request.tools.len(), 8, "每轮都要把工具声明带上");
+        assert_eq!(request.tools.len(), 9, "每轮都要把工具声明带上");
         assert_eq!(request.messages.len(), 3);
         assert_eq!(request.messages[0].role, ChatRole::User);
         assert_eq!(request.messages[1].role, ChatRole::Assistant);

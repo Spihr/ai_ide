@@ -4,6 +4,7 @@
 //! core 侧再把事件转成 `agent.step` / `agent.tool_call` / `agent.tool_result`，
 //! 并负责脱敏、截断与 `seq`。这样 `crates/agent` 保持可单测、无 IO。
 
+use ai_ide_protocol::dto::AgentTask;
 use std::time::Duration;
 
 /// 一轮循环的粗粒度阶段。
@@ -38,4 +39,7 @@ pub trait RunEventSink: Send + Sync {
         duration: Duration,
         code: Option<i32>,
     );
+
+    /// 计划通过 `todo_write` 更新（P2-05）。默认空实现，旧 sink 不必改。
+    fn plan(&self, _tasks: &[AgentTask]) {}
 }

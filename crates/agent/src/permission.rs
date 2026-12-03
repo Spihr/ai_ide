@@ -58,6 +58,9 @@ const WRITE_TOOLS: &[&str] = &["write", "edit", "create", "apply_diff"];
 /// 真正危险的操作在子 Agent 的工具调用里再逐次过闸门，所以这里直接放行。
 const ORCHESTRATOR_TOOLS: &[&str] = &["spawn_agent", "wait_agent", "list_agents", "send_message"];
 
+/// 计划写入只改本次运行的 `plan_json`，不碰磁盘，直接放行。
+const PLAN_TOOLS: &[&str] = &["todo_write"];
+
 /// 唯一的判断依据：循环的写盘留痕（`AgentLoop::with_write_hook`）与闸门的
 /// 「写工具放行」用的是同一份名单，免得一处新增工具、另一处忘了留快照。
 pub(crate) fn is_write_tool(name: &str) -> bool {
@@ -487,7 +490,7 @@ impl PermissionGate {
             }
             return ruling_for_path(ctx, call, true);
         }
-        if ORCHESTRATOR_TOOLS.contains(&tool) {
+        if ORCHESTRATOR_TOOLS.contains(&tool) || PLAN_TOOLS.contains(&tool) {
             return Ruling::Allow;
         }
         // 没登记过的工具不擅自放行：策略表里没有它，就让上层决定。
