@@ -44,8 +44,11 @@ impl Tool for EditTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        with_write_lock(NAME, || {
-            let path = args.str("path")?;
+        let path = args.str("path")?;
+        // 闸门先行；锁按绝对路径取。
+        let abs = ctx.guard.resolve_for_write(path)?;
+        let relative = ctx.display_path(&abs);
+        with_write_lock(NAME, &abs, || {
             let old_text = args.text("old_text")?;
             let new_text = args.text("new_text")?;
             let expected_hash = args.opt_str("expected_hash")?;
@@ -57,9 +60,6 @@ impl Tool for EditTool {
                 });
             }
 
-            // 闸门先行。
-            let abs = ctx.guard.resolve_for_write(path)?;
-            let relative = ctx.display_path(&abs);
             if !abs.is_file() {
                 return Err(AgentError::ToolFailed {
                     tool: NAME.to_string(),

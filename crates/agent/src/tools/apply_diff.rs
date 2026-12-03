@@ -73,8 +73,11 @@ impl Tool for ApplyDiffTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        with_write_lock(NAME, || {
-            let path = args.str("path")?;
+        let path = args.str("path")?;
+        // 闸门先行：越界 1002、敏感路径 1003 都在这里被拒，且没写过任何东西。
+        let abs = ctx.guard.resolve_for_write(path)?;
+        let relative = ctx.display_path(&abs);
+        with_write_lock(NAME, &abs, || {
             let expected_hash = args.opt_str("expected_hash")?;
             let content = args.opt_text("content")?;
             let patch = args.opt_text("patch")?;
@@ -98,9 +101,6 @@ impl Tool for ApplyDiffTool {
                 return Err(bad_args("`accept` 只在应用模式（给了 `patch`）下有效"));
             }
 
-            // 闸门先行：越界 1002、敏感路径 1003 都在这里被拒，且没写过任何东西。
-            let abs = ctx.guard.resolve_for_write(path)?;
-            let relative = ctx.display_path(&abs);
             let existed = abs.is_file();
             let (original, base_hash) = read_original(ctx, path, &relative, existed)?;
 

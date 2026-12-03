@@ -38,14 +38,14 @@ impl Tool for CreateTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        with_write_lock(NAME, || {
-            let path = args.str("path")?;
-            let kind = parse_kind(args.opt_str("kind")?)?;
+        let path = args.str("path")?;
+        let kind = parse_kind(args.opt_str("kind")?)?;
 
-            // 闸门先行：越界、敏感路径在这里被拒，不落任何东西。
-            let abs = ctx.guard.resolve_for_write(path)?;
-            let relative = ctx.display_path(&abs);
+        // 闸门先行：越界、敏感路径在这里被拒，不落任何东西。
+        let abs = ctx.guard.resolve_for_write(path)?;
+        let relative = ctx.display_path(&abs);
 
+        with_write_lock(NAME, &abs, || {
             fs_ops::create(ctx.guard, path, kind)?;
             Ok(ToolOutcome::new(
                 json!({

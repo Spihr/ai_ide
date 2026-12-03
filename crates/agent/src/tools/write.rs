@@ -38,15 +38,15 @@ impl Tool for WriteTool {
 
     fn call(&self, ctx: &ToolContext<'_>, args: &Value) -> Result<ToolOutcome, AgentError> {
         let args = Args::new(NAME, args);
-        with_write_lock(NAME, || {
-            let path = args.str("path")?;
-            let content = args.text("content")?;
-            let expected_hash = args.opt_str("expected_hash")?;
+        let path = args.str("path")?;
+        let content = args.text("content")?;
+        let expected_hash = args.opt_str("expected_hash")?;
 
-            // 闸门先行：越界、敏感路径（.env / .git / 密钥）在这里被拒，且不写任何东西。
-            let abs = ctx.guard.resolve_for_write(path)?;
-            let relative = ctx.display_path(&abs);
+        // 闸门先行：越界、敏感路径（.env / .git / 密钥）在这里被拒，且不写任何东西。
+        let abs = ctx.guard.resolve_for_write(path)?;
+        let relative = ctx.display_path(&abs);
 
+        with_write_lock(NAME, &abs, || {
             let written = fs_ops::write_file(ctx.guard, path, content, expected_hash, None)?;
             Ok(ToolOutcome::new(
                 json!({

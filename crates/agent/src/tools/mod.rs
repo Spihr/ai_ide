@@ -23,26 +23,56 @@ pub mod write;
 
 use crate::error::AgentError;
 use serde_json::Value;
-use std::sync::{Mutex, TryLockError};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
-/// P2-03 第一刀：进程内写序列化。
+/// P2-03：进程内**逐文件**写锁。
 ///
-/// 现阶段用一把全局锁，而不是 ADR 里的逐文件锁：先保证「两个 run 同时改文件不会
-/// 互相覆盖」，逐文件粒度与 30s 超时错误码留给后续；全局锁的代价是不同文件的写
-/// 也会排队，但正确性优先。
-static WRITE_LOCK: Mutex<()> = Mutex::new(());
+/// 同一绝对路径的读改写串行，不同文件可并行；30s 拿不到回 4107。锁表在文件
+/// 写完后若没有等待者就回收，避免长期运行积累无用的 `PathBuf`。
+static WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 const WRITE_LOCK_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// 在写锁内执行；30s 拿不到就回 4107（可回灌，模型可稍后重试）。
+fn write_locks() -> &'static Mutex<HashMap<PathBuf, Arc<Mutex<()>>>> {
+    WRITE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn acquire_file_lock(path: &Path) -> Arc<Mutex<()>> {
+    let mut table = write_locks().lock().unwrap_or_else(|err| err.into_inner());
+    table
+        .entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+fn release_file_lock(path: &Path, lock: &Arc<Mutex<()>>) {
+    let mut table = write_locks().lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(entry) = table.get(path) {
+        // 本地还持有一个 Arc；没有等待者时计数才会是 2。
+        if Arc::strong_count(entry) == 2 && Arc::ptr_eq(entry, lock) {
+            table.remove(path);
+        }
+    }
+}
+
+/// 在**该文件**的写锁内执行；30s 拿不到回 4107（可回灌，模型可稍后重试）。
 pub(crate) fn with_write_lock<T>(
     tool: &str,
+    path: &Path,
     operation: impl FnOnce() -> Result<T, AgentError>,
 ) -> Result<T, AgentError> {
+    let lock = acquire_file_lock(path);
     let deadline = Instant::now() + WRITE_LOCK_TIMEOUT;
     loop {
-        match WRITE_LOCK.try_lock() {
-            Ok(_guard) => return operation(),
+        match lock.try_lock() {
+            Ok(guard) => {
+                let result = operation();
+                drop(guard);
+                release_file_lock(path, &lock);
+                return result;
+            }
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                 std::thread::sleep(Duration::from_millis(10));
             }
