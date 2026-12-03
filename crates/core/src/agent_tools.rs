@@ -252,4 +252,22 @@ mod tests {
         let schema = spawn.parameters();
         assert_eq!(schema["required"][0], "profile_id");
     }
+
+    #[test]
+    fn orchestration_tool_without_runtime_is_refused() {
+        let dir = std::env::temp_dir().join(format!("ai-ide-toolctx-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("临时目录");
+        let workspace = ai_ide_workspace::WorkspaceManager::new()
+            .open(dir.to_str().expect("utf8"))
+            .expect("打开工作区");
+        let ctx = ToolContext::new(&workspace);
+        let err = SpawnAgentTool
+            .call(
+                &ctx,
+                &serde_json::json!({ "profile_id": "explore", "goal": "x" }),
+            )
+            .unwrap_err();
+        assert!(err.to_string().contains("没有编排权限"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -282,6 +282,7 @@ mod tests {
                 assert!(!profile.allows_tool(tool), "{id} 不应允许写类工具 {tool}");
             }
             assert!(profile.allows_tool("read"));
+            assert!(!profile.allows_tool("spawn_agent"), "{id} 不应能派生");
             assert_eq!(profile.permission, PermissionMode::ReadOnly);
         }
     }

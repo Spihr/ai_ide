@@ -785,6 +785,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn inbox_messages_are_injected_before_the_next_round() {
+        let sandbox = Sandbox::new("loop-inbox");
+        let registry = ToolRegistry::core();
+        let inbox = Mutex::new(vec!["补充：先看 README".to_string()]);
+        let model = Scripted::new(vec![Ok(TurnReply::text_only("好"))]);
+
+        let outcome = AgentLoop::new(&model, &registry)
+            .with_inbox(&inbox)
+            .run(&sandbox.ctx(), vec![message::user_message("开始")])
+            .await
+            .expect("循环应完成");
+
+        assert!(outcome.is_complete());
+        let request = model.last_request();
+        assert_eq!(request.messages.len(), 2);
+        assert_eq!(request.messages[1].content, "补充：先看 README");
+        assert!(inbox.lock().expect("inbox 锁").is_empty(), "注入后应清空");
+    }
+
+    #[tokio::test]
     async fn request_carries_specs_and_the_growing_history() {
         let sandbox = Sandbox::new("loop-history");
         sandbox.write("a.txt", "hello\n");
