@@ -524,6 +524,33 @@ impl AgentHub {
 // M9 P0：会话、历史与落库
 // ---------------------------------------------------------------------------
 
+/// 为一次运行创建独立 worktree，并把它登记成可用的 `Workspace`（P4-05）。
+fn create_run_worktree(
+    state: &AppState,
+    original: &Workspace,
+    run_id: &str,
+) -> Result<(Arc<Workspace>, std::path::PathBuf), String> {
+    let short = run_id.get(..8).unwrap_or(run_id);
+    let path = std::env::temp_dir()
+        .join("ai-ide-worktrees")
+        .join(format!("{}-{short}", original.name));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("建 worktree 目录失败：{err}"))?;
+    }
+    let repo = state
+        .git()
+        .repo_for(&original.root)
+        .map_err(|err| format!("不是 git 仓库：{err}"))?;
+    let branch = format!("aiide/run-{short}");
+    repo.worktree_add(&path, &branch)
+        .map_err(|err| format!("创建 worktree 失败：{err}"))?;
+    let workspace = state
+        .workspaces()
+        .open(path.to_string_lossy().as_ref())
+        .map_err(|err| format!("打开 worktree 工作区失败：{err}"))?;
+    Ok((workspace, path))
+}
+
 /// 确认 / 创建本次运行的会话。
 ///
 /// - 调用方给了 `session_id`：必须存在（Store 可用时校验），否则回 5001；
@@ -882,7 +909,7 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
     //    有工作区——工具的目标就是它，没有工作区等于无的放矢。
     //    M9：带 `workspace_id` 时按 id 取，不再只认活动工作区。
     let needs_workspace = params.mode != AgentMode::Chat || !params.context_refs.is_empty();
-    let workspace = if needs_workspace {
+    let mut workspace = if needs_workspace {
         match state.workspace(params.workspace_id.as_deref()) {
             Ok(workspace) => Some(workspace),
             Err(err) => return peer.respond_error(&req.id, &workspace_error(&err)).await,
@@ -980,6 +1007,20 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
         Ok(id) => id,
         Err(err) => return peer.respond_error(&req.id, &err).await,
     };
+    let mut worktree_path = None;
+    if params.worktree {
+        if let Some(original) = workspace.as_ref() {
+            match create_run_worktree(&state, original, &run_id) {
+                Ok((isolated, path)) => {
+                    workspace = Some(isolated);
+                    worktree_path = Some(path);
+                }
+                Err(err) => {
+                    warn!(run_id = %run_id, error = %err, "worktree 创建失败，回落到原工作区")
+                }
+            }
+        }
+    }
 
     // 6) 引用内容在**受理前**渲染完。越界路径要让请求当场失败（`1002`），而不是先回
     //    `run_id`、再补一条含糊的失败事件——那时 UI 已经在等事件了。
@@ -1224,6 +1265,7 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
         profile,
         goal_id,
         skill_id: params.skill_id.clone(),
+        worktree: worktree_path,
         usage: Arc::new(Mutex::new(None)),
         state: Some(Arc::clone(&state)),
         override_rules: params.permissions_override.clone().unwrap_or_default(),
@@ -1582,6 +1624,8 @@ struct RunCtx {
     goal_id: Option<String>,
     /// 本次运行使用的技能：自动续跑沿用，避免下一轮丢掉技能。
     skill_id: Option<String>,
+    /// 本次运行创建的 worktree（P4-05）；结束时提交到分支，原工作区不动。
+    worktree: Option<std::path::PathBuf>,
     /// 本次运行累计 token 用量；落库与目标预算用。
     usage: Arc<Mutex<Option<TokenUsage>>>,
     /// 根运行的 AppState；自动续跑要复用它重新走 `agent.start`。子 run 为 None。
@@ -1700,6 +1744,7 @@ pub(crate) fn spawn_child(
         profile: profile.clone(),
         goal_id: None,
         skill_id: None,
+        worktree: None,
         usage: Arc::new(Mutex::new(None)),
         state: None,
         model_ref: model_ref.clone(),
@@ -1810,6 +1855,19 @@ async fn drive_run(
     };
 
     let steps = ctx.steps.load(Ordering::SeqCst);
+    // P4-05：隔离运行结束时把 worktree 改动提交到 aiide/run-* 分支，原工作区不动。
+    if let (Some(path), Some(state)) = (&ctx.worktree, &ctx.state) {
+        match state.git().repo_for(path) {
+            Ok(repo) => match repo.commit_all(&format!("aiide run {}", ctx.run_id)) {
+                Ok(true) => {
+                    info!(run_id = %ctx.run_id, path = %path.display(), "worktree 改动已提交")
+                }
+                Ok(false) => info!(run_id = %ctx.run_id, "worktree 无改动"),
+                Err(err) => warn!(run_id = %ctx.run_id, error = %err, "worktree 提交失败"),
+            },
+            Err(err) => warn!(run_id = %ctx.run_id, error = %err, "打开 worktree 仓库失败"),
+        }
+    }
     let usage = ctx
         .usage
         .lock()
@@ -1877,6 +1935,7 @@ async fn drive_run(
                             history_limit: None,
                             skill_id: ctx.skill_id.clone(),
                             goal_id: Some(goal.id.clone()),
+                            worktree: false,
                         };
                         let Ok(value) = serde_json::to_value(params) else {
                             return;
@@ -2793,6 +2852,7 @@ mod tests {
             history_limit: None,
             skill_id: None,
             goal_id: None,
+            worktree: false,
         };
         assert!(validate_start(&base).is_none());
 

@@ -291,6 +291,8 @@ export interface StartRunInput {
   skillId?: string | null
   /** 关联的长期目标 id（P4-01）；空表示不关联。 */
   goalId?: string | null
+  /** 是否在独立 git worktree 中运行（P4-05）。 */
+  worktree?: boolean
 }
 
 /** 发起一次运行。返回是否真的发出去了（参数不全时只更新提示）。 */
@@ -319,7 +321,8 @@ export async function startRun(input: StartRunInput): Promise<boolean> {
     profile_id: input.profileId ?? null,
     history_limit: null,
     skill_id: input.skillId ?? null,
-    goal_id: input.goalId ?? null
+    goal_id: input.goalId ?? null,
+    worktree: input.worktree ?? false
   }
 
   try {

@@ -55,4 +55,8 @@ skill_id: string | null,
 /**
  * 关联的长期目标（P4-01）；运行成功结束后推进该目标的轮次。
  */
-goal_id: string | null, };
+goal_id: string | null, 
+/**
+ * 在独立 git worktree 中运行（P4-05）；仅 git 仓库有效。
+ */
+worktree: boolean, };

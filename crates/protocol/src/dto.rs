@@ -1471,6 +1471,9 @@ pub struct AgentStartParams {
     /// 关联的长期目标（P4-01）；运行成功结束后推进该目标的轮次。
     #[serde(default)]
     pub goal_id: Option<String>,
+    /// 在独立 git worktree 中运行（P4-05）；仅 git 仓库有效。
+    #[serde(default)]
+    pub worktree: bool,
 }
 
 /// `agent.start` 响应结果（立即返回，不等跑完）。

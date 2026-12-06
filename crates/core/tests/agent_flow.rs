@@ -1193,6 +1193,95 @@ fn goal_token_budget_stops_continuation() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P4-05：`worktree:true` 时写入落在隔离分支，原工作区不动。
+#[test]
+fn worktree_isolation_keeps_original_clean() {
+    if std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .map(|output| !output.status.success())
+        .unwrap_or(true)
+    {
+        return;
+    }
+    let data = TempDataDir::new("agent-worktree");
+    let workspace = unique_temp_dir("ai-ide-agent-worktree", "ws");
+    std::fs::write(workspace.join("README.md"), "original\n").expect("README");
+    for args in [
+        vec!["init", "-q"],
+        vec!["config", "user.name", "Tester"],
+        vec!["config", "user.email", "tester@example.com"],
+        vec!["add", "-A"],
+        vec!["commit", "-q", "-m", "init"],
+    ] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&workspace)
+            .args(&args)
+            .output()
+            .expect("git");
+        assert!(
+            output.status.success(),
+            "git {args:?} 失败：{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    let upstream = MockProvider::start_with(
+        "write",
+        json!({ "path": "README.md", "content": "worktree changed\n" }),
+    );
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "worktree 上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "改 README",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+            "worktree": true,
+            "permissions_override": { "allow_tools": ["write"] },
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    let original = std::fs::read_to_string(workspace.join("README.md")).expect("读原文件");
+    assert_eq!(original, "original\n", "原工作区不应被 worktree 写入");
+
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&workspace)
+        .args(["branch", "--list"])
+        .output()
+        .expect("git branch");
+    let branches = String::from_utf8_lossy(&branches.stdout);
+    let branch = branches
+        .lines()
+        .map(str::trim)
+        .find(|line| line.contains("aiide/run-"))
+        .map(|line| line.trim_start_matches(['*', '+', ' ']).trim())
+        .expect("应存在 aiide/run-* 分支")
+        .to_string();
+    let shown = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&workspace)
+        .args(["show", &format!("{branch}:README.md")])
+        .output()
+        .expect("git show");
+    assert!(String::from_utf8_lossy(&shown.stdout).contains("worktree changed"));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");
