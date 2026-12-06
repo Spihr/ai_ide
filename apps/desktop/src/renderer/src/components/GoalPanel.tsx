@@ -7,12 +7,13 @@
 
 import { useEffect, useState } from 'react'
 
-import type { BackgroundStats } from '@ai-ide/shared-types'
+import type { BackgroundStats, ScheduleView } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { startRun, useAgent } from '../agent-store'
 import { backgroundApi } from '../background-api'
 import { createGoal, refreshGoals, setGoalStatus, useGoals } from '../goal-store'
+import { scheduleApi } from '../schedule-api'
 
 const STATUS_TEXT: Record<string, string> = {
   active: '进行中',
@@ -31,9 +32,25 @@ export function GoalPanel(): React.JSX.Element {
   const [maxSteps, setMaxSteps] = useState('0')
   const [tokenBudget, setTokenBudget] = useState('0')
   const [stats, setStats] = useState<BackgroundStats | null>(null)
+  const [schedules, setSchedules] = useState<ScheduleView[]>([])
+  const [scheduleGoalId, setScheduleGoalId] = useState('')
+  const [scheduleTitle, setScheduleTitle] = useState('定时跑')
+  const [scheduleMinutes, setScheduleMinutes] = useState('5')
+  const [scheduleHint, setScheduleHint] = useState<string | null>(null)
+
+  const loadSchedules = (): void => {
+    void scheduleApi
+      .list()
+      .then((result) => {
+        setSchedules(result.schedules)
+        setScheduleHint(null)
+      })
+      .catch((error) => setScheduleHint(`读取定时任务失败：${String(error)}`))
+  }
 
   useEffect(() => {
     void refreshGoals()
+    loadSchedules()
   }, [])
 
   useEffect(() => {
@@ -51,6 +68,7 @@ export function GoalPanel(): React.JSX.Element {
   useEffect(() => {
     // 运行结束后轮次可能变化：顺带刷新一次；失败不影响运行。
     void refreshGoals()
+    loadSchedules()
   }, [agent.runs.length])
 
   const create = (): void => {
@@ -80,6 +98,40 @@ export function GoalPanel(): React.JSX.Element {
       profileId: 'lead',
       goalId
     }).then(() => refreshGoals())
+  }
+
+  const createSchedule = (): void => {
+    const goalId = scheduleGoalId || goals.goals[0]?.goal_id
+    if (goalId === undefined) {
+      setScheduleHint('先创建一个目标，再挂定时任务。')
+      return
+    }
+    const minutes = Number(scheduleMinutes)
+    const interval = Number.isFinite(minutes) && minutes >= 1 ? Math.floor(minutes * 60) : 300
+    void scheduleApi
+      .create({ goal_id: goalId, title: scheduleTitle, interval_seconds: interval })
+      .then(() => loadSchedules())
+      .catch((error) => setScheduleHint(`创建定时任务失败：${String(error)}`))
+  }
+
+  const toggleSchedule = (schedule: ScheduleView): void => {
+    void scheduleApi
+      .update({
+        schedule_id: schedule.schedule_id,
+        title: null,
+        interval_seconds: null,
+        enabled: !schedule.enabled,
+        next_run_at_ms: null
+      })
+      .then(() => loadSchedules())
+      .catch((error) => setScheduleHint(`更新定时任务失败：${String(error)}`))
+  }
+
+  const removeSchedule = (scheduleId: string): void => {
+    void scheduleApi
+      .remove(scheduleId)
+      .then(() => loadSchedules())
+      .catch((error) => setScheduleHint(`删除定时任务失败：${String(error)}`))
   }
 
   return (
@@ -192,6 +244,86 @@ export function GoalPanel(): React.JSX.Element {
               </div>
             </li>
           ))}
+        </ul>
+      )}
+
+      <div className="ai-row" data-testid="schedule-create">
+        <select
+          className="ai-input"
+          data-testid="schedule-goal"
+          value={scheduleGoalId}
+          onChange={(event) => setScheduleGoalId(event.target.value)}
+        >
+          <option value="">自动选第一个目标</option>
+          {goals.goals.map((goal) => (
+            <option key={goal.goal_id} value={goal.goal_id}>
+              {goal.title}
+            </option>
+          ))}
+        </select>
+        <input
+          className="ai-input"
+          data-testid="schedule-title"
+          value={scheduleTitle}
+          placeholder="定时任务名"
+          onChange={(event) => setScheduleTitle(event.target.value)}
+        />
+        <input
+          className="ai-input"
+          data-testid="schedule-minutes"
+          value={scheduleMinutes}
+          inputMode="numeric"
+          placeholder="间隔（分钟）"
+          onChange={(event) => setScheduleMinutes(event.target.value)}
+        />
+        <button
+          className="ai-button ai-button--tiny"
+          type="button"
+          data-testid="schedule-add"
+          onClick={createSchedule}
+        >
+          添加定时
+        </button>
+      </div>
+      {scheduleHint !== null ? (
+        <div className="ai-result ai-result--bad" data-testid="schedule-hint">
+          {scheduleHint}
+        </div>
+      ) : null}
+      {schedules.length === 0 ? (
+        <div className="ai-note">还没有定时任务。</div>
+      ) : (
+        <ul className="ai-list" data-testid="schedule-list">
+          {schedules.map((schedule) => {
+            const goal = goals.goals.find((item) => item.goal_id === schedule.goal_id)
+            return (
+              <li className="ai-list__item" key={schedule.schedule_id}>
+                <span className="ai-list__meta">
+                  {schedule.title} · {goal?.title ?? schedule.goal_id} ·{' '}
+                  {schedule.enabled ? '启用' : '停用'} · 每 {schedule.interval_seconds / 60} 分钟
+                </span>
+                <span className="ai-note">
+                  下次：{new Date(schedule.next_run_at_ms).toLocaleString()}
+                </span>
+                <div className="ai-row">
+                  <button
+                    className="ai-button ai-button--tiny"
+                    type="button"
+                    onClick={() => toggleSchedule(schedule)}
+                  >
+                    {schedule.enabled ? '停用' : '启用'}
+                  </button>
+                  <button
+                    className="ai-button ai-button--tiny"
+                    type="button"
+                    onClick={() => removeSchedule(schedule.schedule_id)}
+                  >
+                    删除
+                  </button>
+                </div>
+              </li>
+            )
+          })}
         </ul>
       )}
     </div>
