@@ -67,6 +67,7 @@
 | [62-M9-P5-01-Markdown文档.md](./62-M9-P5-01-Markdown文档.md) | M9 P5-01 第三刀（2026-12-06）：安全 Markdown 渲染与文档详情面板 |
 | [63-M9-P5-01-CommonMark.md](./63-M9-P5-01-CommonMark.md) | M9 P5-01 第四刀（2026-12-06）：react-markdown + GFM 完整 CommonMark |
 | [64-M9-P5-02-跨run变更集.md](./64-M9-P5-02-跨run变更集.md) | M9 P5-02 第一刀（2026-12-06）：`git.changeset` 与运行面板聚合文件视图 |
+| [65-M9-P5-02-变更集导出.md](./65-M9-P5-02-变更集导出.md) | M9 P5-02 第二刀（2026-12-06）：Markdown/CSV 导出与纯函数测试 |
 
 ## 实现状态（截至 2026-10-25）
 

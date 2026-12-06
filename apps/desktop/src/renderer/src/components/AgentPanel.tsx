@@ -21,6 +21,7 @@ import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
 import { parseSlashCommand } from '../agent-slash-command'
 import { agentApi } from '../agent-api'
 import { formatTokenUsage } from '../agent-usage'
+import { changesetToCsv, changesetToMarkdown } from '../changeset-export'
 import { restoreCheckpoint } from '../checkpoint-store'
 import { gitApi } from '../git-api'
 import { MarkdownView } from '../markdown'
@@ -47,6 +48,16 @@ const TOOL_STATUS_TEXT: Record<string, string> = {
   running: '执行中',
   ok: '成功',
   error: '失败'
+}
+
+function downloadText(filename: string, text: string, mime: string): void {
+  const blob = new Blob([text], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.click()
+  URL.revokeObjectURL(url)
 }
 
 export function AgentPanel(): React.JSX.Element {
@@ -335,6 +346,38 @@ export function AgentPanel(): React.JSX.Element {
               {changeset.files.length} 文件 · +{changeset.total_additions}/-
               {changeset.total_deletions}
             </span>
+          ) : null}
+          {changeset !== null ? (
+            <>
+              <button
+                className="ai-button ai-button--tiny"
+                type="button"
+                data-testid="agent-changeset-md"
+                onClick={() =>
+                  downloadText(
+                    'changeset.md',
+                    changesetToMarkdown(changeset),
+                    'text/markdown;charset=utf-8'
+                  )
+                }
+              >
+                导出 MD
+              </button>
+              <button
+                className="ai-button ai-button--tiny"
+                type="button"
+                data-testid="agent-changeset-csv"
+                onClick={() =>
+                  downloadText(
+                    'changeset.csv',
+                    changesetToCsv(changeset),
+                    'text/csv;charset=utf-8'
+                  )
+                }
+              >
+                导出 CSV
+              </button>
+            </>
           ) : null}
         </div>
       ) : null}
