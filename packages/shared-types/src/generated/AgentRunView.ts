@@ -11,7 +11,11 @@ export type AgentRunView = { run_id: string,
 /**
  * 父运行 id；根运行为空。
  */
-parent_run_id: string | null, session_id: string, 
+parent_run_id: string | null, 
+/**
+ * 关联目标（P5-02）。
+ */
+goal_id: string | null, session_id: string, 
 /**
  * 实例身份（默认等于 profile_id；同一预设多个实例时带 `#2` 后缀）。
  */

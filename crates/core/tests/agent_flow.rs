@@ -1237,6 +1237,16 @@ fn worktree_isolation_keeps_original_clean() {
         "workspace.open",
         json!({ "path": workspace.display().to_string() }),
     );
+    let goal = core.ok(
+        "goal.create",
+        json!({
+            "title": "隔离目标",
+            "objective": "改 README",
+            "max_rounds": 1,
+            "workspace_path": workspace.display().to_string()
+        }),
+    );
+    let goal_id = goal["goal_id"].as_str().expect("goal_id");
     let started = core.ok(
         "agent.start",
         json!({
@@ -1247,6 +1257,7 @@ fn worktree_isolation_keeps_original_clean() {
             "context_refs": [],
             "max_steps": 2,
             "worktree": true,
+            "goal_id": goal_id,
             "permissions_override": { "allow_tools": ["write"] },
         }),
     );
@@ -1287,6 +1298,20 @@ fn worktree_isolation_keeps_original_clean() {
     assert!(artifacts
         .iter()
         .any(|item| item["kind"] == json!("checkpoint")));
+
+    let goal_changeset = core.ok("goal.changeset", json!({ "goal_id": goal_id }));
+    assert_eq!(
+        goal_changeset["branches"]
+            .as_array()
+            .expect("branches")
+            .len(),
+        1
+    );
+    assert!(goal_changeset["files"]
+        .as_array()
+        .expect("files")
+        .iter()
+        .any(|file| file["path"] == json!("README.md")));
 
     let merged = core.ok(
         "git.merge_branch",

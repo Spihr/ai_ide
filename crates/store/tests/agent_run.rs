@@ -38,6 +38,7 @@ async fn agent_run_round_trip_and_finish() {
         kind: "checkpoint".into(),
         title: "改动前快照".into(),
         path: None,
+        content: None,
     };
     store
         .finish_agent_run(

@@ -10,7 +10,8 @@ const DEFAULT_LIMIT: i64 = 50;
 /// 列表硬上限，防止 UI 传 `i64::MAX` 把整表拉进内存。
 const MAX_LIMIT: i64 = 200;
 
-const AGENT_RUN_COLUMNS: &str = "id, parent_run_id, session_id, workspace_path, agent_id, \
+const AGENT_RUN_COLUMNS: &str =
+    "id, parent_run_id, goal_id, session_id, workspace_path, agent_id, \
      profile_id, status, goal, summary, steps, usage_json, artifacts_json, plan_json, created_at, \
      finished_at";
 
@@ -18,6 +19,7 @@ const AGENT_RUN_COLUMNS: &str = "id, parent_run_id, session_id, workspace_path, 
 struct AgentRunRow {
     id: String,
     parent_run_id: Option<String>,
+    goal_id: Option<String>,
     session_id: String,
     workspace_path: Option<String>,
     agent_id: String,
@@ -53,6 +55,7 @@ impl AgentRunRow {
         Ok(AgentRun {
             id: self.id,
             parent_run_id: self.parent_run_id,
+            goal_id: self.goal_id,
             session_id: self.session_id,
             workspace_path: self.workspace_path,
             agent_id: self.agent_id,
@@ -80,12 +83,13 @@ impl Store {
         let created_at = new.created_at.unwrap_or_else(now_millis);
 
         sqlx::query(
-            "INSERT INTO agent_run (id, parent_run_id, session_id, workspace_path, agent_id, \
+            "INSERT INTO agent_run (id, parent_run_id, goal_id, session_id, workspace_path, agent_id, \
              profile_id, status, goal, steps, artifacts_json, plan_json, created_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, 0, '[]', '[]', ?8)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'running', ?8, 0, '[]', '[]', ?9)",
         )
         .bind(&id)
         .bind(new.parent_run_id.as_deref())
+        .bind(new.goal_id.as_deref())
         .bind(&new.session_id)
         .bind(new.workspace_path.as_deref())
         .bind(&new.agent_id)
@@ -98,6 +102,7 @@ impl Store {
         Ok(AgentRun {
             id,
             parent_run_id: new.parent_run_id,
+            goal_id: new.goal_id,
             session_id: new.session_id,
             workspace_path: new.workspace_path,
             agent_id: new.agent_id,
@@ -185,6 +190,24 @@ impl Store {
         query = query.bind(limit);
 
         let rows = query.fetch_all(&self.pool).await?;
+        rows.into_iter().map(AgentRunRow::into_run).collect()
+    }
+
+    /// 按目标列运行（P5-02 goal 聚合），按创建时间倒序。
+    pub async fn list_agent_runs_by_goal(
+        &self,
+        goal_id: &str,
+        limit: Option<i64>,
+    ) -> Result<Vec<AgentRun>> {
+        let limit = limit.unwrap_or(MAX_LIMIT).clamp(1, MAX_LIMIT);
+        let rows = sqlx::query_as::<_, AgentRunRow>(&format!(
+            "SELECT {AGENT_RUN_COLUMNS} FROM agent_run WHERE goal_id = ? \
+             ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        ))
+        .bind(goal_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await?;
         rows.into_iter().map(AgentRunRow::into_run).collect()
     }
 

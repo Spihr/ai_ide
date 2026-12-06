@@ -1183,6 +1183,9 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
         if let Some(workspace) = &workspace {
             run = run.with_workspace_path(workspace.root.to_string_lossy().to_string());
         }
+        if let Some(goal_id) = &params.goal_id {
+            run = run.with_goal_id(goal_id);
+        }
         if let Err(err) = store.insert_agent_run(run).await {
             return peer.respond_error(&req.id, &store_error_object(err)).await;
         }
@@ -1503,6 +1506,7 @@ fn to_run_view(run: &ai_ide_store::AgentRun) -> AgentRunView {
     AgentRunView {
         run_id: run.id.clone(),
         parent_run_id: run.parent_run_id.clone(),
+        goal_id: run.goal_id.clone(),
         session_id: run.session_id.clone(),
         agent_id: run.agent_id.clone(),
         profile_id: run.profile_id.clone(),

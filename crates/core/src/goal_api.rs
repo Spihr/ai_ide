@@ -1,7 +1,8 @@
 //! 长期目标 CRUD（P4-01）。首版只持久化，不自动续跑。
 
 use ai_ide_protocol::dto::{
-    GoalCreateParams, GoalListParams, GoalListResult, GoalUpdateParams, GoalView,
+    GitChangesetFile, GitChangesetResult, GitChangesetRun, GoalChangesetParams, GoalCreateParams,
+    GoalListParams, GoalListResult, GoalUpdateParams, GoalView,
 };
 use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
 use ai_ide_store::{Goal, GoalPatch, NewGoal, Store};
@@ -142,6 +143,122 @@ pub async fn list(peer: &Peer, state: &AppState, req: &Request) {
         Err(err) => {
             let err = ErrorObject::internal(format!("列出目标失败：{err}"));
             peer.respond_error(&req.id, &err).await;
+        }
+    }
+}
+
+pub async fn changeset(peer: &Peer, state: &AppState, req: &Request) {
+    let params: GoalChangesetParams = match parse(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let store = match store_of(state) {
+        Ok(store) => store,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let goal = match store.get_goal(&params.goal_id).await {
+        Ok(Some(goal)) => goal,
+        Ok(None) => {
+            let err = ErrorObject::invalid_params("目标不存在");
+            return peer.respond_error(&req.id, &err).await;
+        }
+        Err(err) => {
+            let err = ErrorObject::internal(format!("读取目标失败：{err}"));
+            return peer.respond_error(&req.id, &err).await;
+        }
+    };
+    let Some(root) = goal.workspace_path.clone() else {
+        let err = ErrorObject::invalid_params("目标没有工作区，无法聚合变更集");
+        return peer.respond_error(&req.id, &err).await;
+    };
+    let runs = match store
+        .list_agent_runs_by_goal(&goal.id, params.limit.or(Some(200)))
+        .await
+    {
+        Ok(runs) => runs,
+        Err(err) => {
+            let err = ErrorObject::internal(format!("读取目标运行失败：{err}"));
+            return peer.respond_error(&req.id, &err).await;
+        }
+    };
+    let mut branches: Vec<String> = Vec::new();
+    for run in &runs {
+        for artifact in &run.artifacts {
+            if artifact.kind == "worktree" && !branches.contains(&artifact.id) {
+                branches.push(artifact.id.clone());
+            }
+        }
+    }
+    if branches.is_empty() {
+        return peer
+            .respond(
+                &req.id,
+                &GitChangesetResult {
+                    branches: Vec::new(),
+                    files: Vec::new(),
+                    runs: Vec::new(),
+                    total_additions: 0,
+                    total_deletions: 0,
+                },
+            )
+            .await;
+    }
+    let git = state.git();
+    let branches_for_task = branches.clone();
+    let root_for_task = std::path::PathBuf::from(&root);
+    let result = tokio::task::spawn_blocking(move || {
+        let repo = git
+            .repo_for(&root_for_task)
+            .map_err(|err| format!("不是 git 仓库：{err}"))?;
+        repo.changeset(&branches_for_task)
+            .map_err(|err| format!("聚合变更集失败：{err}"))
+    })
+    .await;
+    match result {
+        Ok(Ok(changeset)) => {
+            let result = GitChangesetResult {
+                branches: changeset.branches,
+                files: changeset
+                    .files
+                    .into_iter()
+                    .map(|file| GitChangesetFile {
+                        path: file.path,
+                        additions: file.additions,
+                        deletions: file.deletions,
+                        branches: file.branches,
+                    })
+                    .collect(),
+                runs: changeset
+                    .runs
+                    .into_iter()
+                    .map(|run| GitChangesetRun {
+                        branch: run.branch,
+                        files: run
+                            .files
+                            .into_iter()
+                            .map(|file| GitChangesetFile {
+                                path: file.path,
+                                additions: file.additions,
+                                deletions: file.deletions,
+                                branches: file.branches,
+                            })
+                            .collect(),
+                        total_additions: run.total_additions,
+                        total_deletions: run.total_deletions,
+                    })
+                    .collect(),
+                total_additions: changeset.total_additions,
+                total_deletions: changeset.total_deletions,
+            };
+            peer.respond(&req.id, &result).await
+        }
+        Ok(Err(err)) => {
+            peer.respond_error(&req.id, &ErrorObject::internal(err))
+                .await
+        }
+        Err(err) => {
+            peer.respond_error(&req.id, &ErrorObject::internal(format!("任务失败：{err}")))
+                .await
         }
     }
 }

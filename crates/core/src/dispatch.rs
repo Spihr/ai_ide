@@ -126,6 +126,7 @@ async fn handle_request(peer: &Peer, state: &Arc<AppState>, req: Request) {
         methods::goal::CREATE => crate::goal_api::create(peer, state, &req).await,
         methods::goal::LIST => crate::goal_api::list(peer, state, &req).await,
         methods::goal::UPDATE => crate::goal_api::update(peer, state, &req).await,
+        methods::goal::CHANGESET => crate::goal_api::changeset(peer, state, &req).await,
         // P4-02：后台队列统计。
         methods::background::STATS => crate::background::stats_api(peer, &req).await,
         // P4-03：定时任务 CRUD。

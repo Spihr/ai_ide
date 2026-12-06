@@ -104,6 +104,8 @@ pub mod goal {
     pub const CREATE: &str = "goal.create";
     pub const LIST: &str = "goal.list";
     pub const UPDATE: &str = "goal.update";
+    /// 按目标聚合 run 分支变更集（P5-02）。
+    pub const CHANGESET: &str = "goal.changeset";
 }
 
 /// 后台任务队列统计（P4-02）。
@@ -483,6 +485,7 @@ pub const IMPLEMENTED: &[&str] = &[
     goal::CREATE,
     goal::LIST,
     goal::UPDATE,
+    goal::CHANGESET,
     // P4-02：后台队列统计。
     background::STATS,
     // P4-03：定时任务 CRUD。
@@ -611,7 +614,7 @@ mod tests {
         // MCP 配置读写三条（config_get / config_upsert / config_remove）后 94 → 97。
         // 这个数与 `core.hello` 回报的能力数、以及 `crates/core/tests/lsp_flow.rs`
         // 的断言必须一致。
-        assert_eq!(IMPLEMENTED.len(), 113);
+        assert_eq!(IMPLEMENTED.len(), 114);
         assert!(IMPLEMENTED.contains(&"core.ping"));
         assert!(IMPLEMENTED.contains(&"$/cancelRequest"));
         assert!(IMPLEMENTED.contains(&"workspace.read_file"));
@@ -778,13 +781,13 @@ mod tests {
         // 读写的三条后 97，M9 P0 加 `agent.list` 后 98，P1-06 加 `agent.get/send` 后 100。
         assert_eq!(
             IMPLEMENTED.len(),
-            113,
-            "git.changeset 后应为 113 个已接线方法"
+            114,
+            "goal.changeset 后应为 114 个已接线方法"
         );
         assert_eq!(DECLARED_NOT_IMPLEMENTED.len(), 0);
         assert_eq!(
-            total, 113,
-            "应恰好覆盖协议里定义的全部 113 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个、agent.list 与 agent.get/send、skill.list、goal.create/list/update、background.stats、schedule.create/list/update/delete、git.merge_branch、git.merge_abort、git.diff_branch、git.changeset）"
+            total, 114,
+            "应恰好覆盖协议里定义的全部 114 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个、agent.list 与 agent.get/send、skill.list、goal.create/list/update/changeset、background.stats、schedule.create/list/update/delete、git.merge_branch、git.merge_abort、git.diff_branch、git.changeset）"
         );
     }
 

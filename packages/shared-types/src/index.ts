@@ -40,6 +40,7 @@ export type { GitChangesetFile } from "./generated/GitChangesetFile";
 export type { GitChangesetParams } from "./generated/GitChangesetParams";
 export type { GitChangesetResult } from "./generated/GitChangesetResult";
 export type { GitChangesetRun } from "./generated/GitChangesetRun";
+export type { GoalChangesetParams } from "./generated/GoalChangesetParams";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -563,6 +564,7 @@ export const Methods = {
     create: "goal.create",
     list: "goal.list",
     update: "goal.update",
+    changeset: "goal.changeset",
   },
   background: {
     stats: "background.stats",

@@ -325,6 +325,8 @@ impl NewMessage {
 pub struct AgentRun {
     pub id: String,
     pub parent_run_id: Option<String>,
+    /// 关联的长期目标（P5-02 goal 聚合）。
+    pub goal_id: Option<String>,
     pub session_id: String,
     pub workspace_path: Option<String>,
     pub agent_id: String,
@@ -346,6 +348,7 @@ pub struct NewAgentRun {
     /// 显式 id（内核的 run_id 必须与这里一致，否则 `agent.stop` 指不到库里的行）。
     pub id: Option<String>,
     pub parent_run_id: Option<String>,
+    pub goal_id: Option<String>,
     pub session_id: String,
     pub workspace_path: Option<String>,
     pub agent_id: String,
@@ -364,6 +367,7 @@ impl NewAgentRun {
         Self {
             id: None,
             parent_run_id: None,
+            goal_id: None,
             session_id: session_id.into(),
             workspace_path: None,
             agent_id: agent_id.into(),
@@ -381,6 +385,11 @@ impl NewAgentRun {
 
     pub fn with_parent(mut self, parent_run_id: impl Into<String>) -> Self {
         self.parent_run_id = Some(parent_run_id.into());
+        self
+    }
+
+    pub fn with_goal_id(mut self, goal_id: impl Into<String>) -> Self {
+        self.goal_id = Some(goal_id.into());
         self
     }
 

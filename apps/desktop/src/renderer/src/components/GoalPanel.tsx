@@ -7,12 +7,13 @@
 
 import { useEffect, useState } from 'react'
 
-import type { BackgroundStats, ScheduleView } from '@ai-ide/shared-types'
+import type { BackgroundStats, GitChangesetResult, ScheduleView } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { startRun, useAgent } from '../agent-store'
 import { backgroundApi } from '../background-api'
 import { createGoal, refreshGoals, setGoalStatus, useGoals } from '../goal-store'
+import { goalApi } from '../goal-api'
 import { scheduleApi } from '../schedule-api'
 
 const STATUS_TEXT: Record<string, string> = {
@@ -38,6 +39,7 @@ export function GoalPanel(): React.JSX.Element {
   const [scheduleTitle, setScheduleTitle] = useState('定时跑')
   const [scheduleMinutes, setScheduleMinutes] = useState('5')
   const [scheduleHint, setScheduleHint] = useState<string | null>(null)
+  const [goalChangeset, setGoalChangeset] = useState<GitChangesetResult | null>(null)
 
   const loadSchedules = (): void => {
     void scheduleApi
@@ -256,6 +258,21 @@ export function GoalPanel(): React.JSX.Element {
                     继续
                   </button>
                 ) : null}
+                <button
+                  className="ai-button ai-button--tiny"
+                  type="button"
+                  data-testid={`goal-changeset-${goal.goal_id}`}
+                  onClick={() => {
+                    void goalApi
+                      .changeset(goal.goal_id)
+                      .then(setGoalChangeset)
+                      .catch((error: unknown) =>
+                        setScheduleHint(`读取目标变更集失败：${String(error)}`)
+                      )
+                  }}
+                >
+                  变更集
+                </button>
               </div>
             </li>
           ))}
@@ -341,6 +358,31 @@ export function GoalPanel(): React.JSX.Element {
           })}
         </ul>
       )}
+
+      {goalChangeset !== null ? (
+        <div className="ai-result" data-testid="goal-changeset">
+          <div className="ai-note">
+            目标变更集：{goalChangeset.files.length} 文件 · +
+            {goalChangeset.total_additions}/-{goalChangeset.total_deletions} ·{' '}
+            {goalChangeset.branches.length} 分支
+          </div>
+          {goalChangeset.runs.map((run) => (
+            <details key={run.branch} className="ai-note">
+              <summary>
+                {run.branch} · {run.files.length} 文件 · +{run.total_additions}/-
+                {run.total_deletions}
+              </summary>
+              <ul className="ai-list">
+                {run.files.map((file) => (
+                  <li key={file.path}>
+                    {file.path} · +{file.additions}/-{file.deletions}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))}
+        </div>
+      ) : null}
     </div>
   )
 }

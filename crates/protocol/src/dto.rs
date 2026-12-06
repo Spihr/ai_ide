@@ -1617,6 +1617,9 @@ pub struct AgentRunView {
     /// 父运行 id；根运行为空。
     #[serde(default)]
     pub parent_run_id: Option<String>,
+    /// 关联目标（P5-02）。
+    #[serde(default)]
+    pub goal_id: Option<String>,
     pub session_id: String,
     /// 实例身份（默认等于 profile_id；同一预设多个实例时带 `#2` 后缀）。
     pub agent_id: String,
@@ -4975,6 +4978,15 @@ pub struct GitChangesetResult {
     pub total_additions: u64,
     #[ts(type = "number")]
     pub total_deletions: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GoalChangesetParams {
+    pub goal_id: String,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub limit: Option<i64>,
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 
 import {
   Methods,
+  type GitChangesetResult,
   type GoalCreateParams,
   type GoalListResult,
   type GoalUpdateParams,
@@ -23,5 +24,7 @@ export const goalApi = {
   create: (params: GoalCreateParams): Promise<GoalView> =>
     request<GoalView>(Methods.goal.create, params),
   update: (params: GoalUpdateParams): Promise<GoalView> =>
-    request<GoalView>(Methods.goal.update, params)
+    request<GoalView>(Methods.goal.update, params),
+  changeset: (goalId: string): Promise<GitChangesetResult> =>
+    request<GitChangesetResult>(Methods.goal.changeset, { goal_id: goalId })
 }
