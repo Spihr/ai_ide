@@ -4929,6 +4929,9 @@ pub struct GitDiffBranchParams {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub context_lines: Option<u32>,
+    /// 只取该路径的 diff（相对工作区根）。
+    #[serde(default)]
+    pub path: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -4952,9 +4955,22 @@ pub struct GitChangesetFile {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export)]
+pub struct GitChangesetRun {
+    pub branch: String,
+    pub files: Vec<GitChangesetFile>,
+    #[ts(type = "number")]
+    pub total_additions: u64,
+    #[ts(type = "number")]
+    pub total_deletions: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
 pub struct GitChangesetResult {
     pub branches: Vec<String>,
     pub files: Vec<GitChangesetFile>,
+    /// 按 run 分支展开的明细（P5-02）。
+    pub runs: Vec<GitChangesetRun>,
     #[ts(type = "number")]
     pub total_additions: u64,
     #[ts(type = "number")]

@@ -60,11 +60,12 @@ pub mod repo;
 
 pub use error::GitError;
 pub use model::{
-    ChangesetFile, ConflictKind, ConflictResolution, ConflictSide, EntryKind, GitBranchInfo,
-    GitBranches, GitChangeset, GitCheckoutOutcome, GitCommitOutcome, GitConflict, GitConflictBlock,
-    GitConflictOutcome, GitDiff, GitFetchOutcome, GitFileHunks, GitHunk, GitHunkOutcome,
-    GitPullOutcome, GitPushOutcome, GitRefUpdate, GitStageOutcome, GitStashApplyOutcome,
-    GitStashDropOutcome, GitStashEntry, GitStashOutcome, GitStatus, GitStatusEntry, HunkSelector,
+    ChangesetFile, ChangesetRun, ConflictKind, ConflictResolution, ConflictSide, EntryKind,
+    GitBranchInfo, GitBranches, GitChangeset, GitCheckoutOutcome, GitCommitOutcome, GitConflict,
+    GitConflictBlock, GitConflictOutcome, GitDiff, GitFetchOutcome, GitFileHunks, GitHunk,
+    GitHunkOutcome, GitPullOutcome, GitPushOutcome, GitRefUpdate, GitStageOutcome,
+    GitStashApplyOutcome, GitStashDropOutcome, GitStashEntry, GitStashOutcome, GitStatus,
+    GitStatusEntry, HunkSelector,
 };
 pub use repo::{GitRepo, GitService, MergeOutcome};
 

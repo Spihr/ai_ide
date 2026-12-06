@@ -361,6 +361,47 @@ export function AgentPanel(): React.JSX.Element {
         </table>
       ) : null}
 
+      {changeset !== null
+        ? changeset.runs.map((run) => (
+            <details key={run.branch} className="ai-note" data-testid="agent-changeset-run">
+              <summary>
+                {run.branch} · {run.files.length} 文件 · +{run.total_additions}/-
+                {run.total_deletions}
+              </summary>
+              <ul className="ai-list">
+                {run.files.map((file) => (
+                  <li key={file.path}>
+                    <button
+                      className="ai-button ai-button--tiny"
+                      type="button"
+                      data-testid="agent-changeset-file"
+                      onClick={() => {
+                        void gitApi
+                          .diffBranch({
+                            workspaceId: null,
+                            branch: run.branch,
+                            path: file.path
+                          })
+                          .then((result) => {
+                            setWorktreeDiff(
+                              result.diff.length === 0 ? '（该文件没有差异）' : result.diff
+                            )
+                          })
+                          .catch((error: unknown) =>
+                            setMergeHint(`读取文件 diff 失败：${String(error)}`)
+                          )
+                      }}
+                    >
+                      {file.path}
+                    </button>{' '}
+                    +{file.additions}/-{file.deletions}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ))
+        : null}
+
       {agent.hint !== null ? (
         <div className="ai-result ai-result--bad" data-testid="agent-hint">
           {agent.hint}

@@ -104,11 +104,23 @@ pub struct ChangesetFile {
     pub branches: Vec<String>,
 }
 
+/// 单个 run 分支的变更。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangesetRun {
+    pub branch: String,
+    pub files: Vec<ChangesetFile>,
+    pub total_additions: u64,
+    pub total_deletions: u64,
+}
+
 /// 跨 run 的合并变更集。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitChangeset {
     pub branches: Vec<String>,
+    /// 并集文件（跨分支合并统计）。
     pub files: Vec<ChangesetFile>,
+    /// 按 run 展开的明细。
+    pub runs: Vec<ChangesetRun>,
     pub total_additions: u64,
     pub total_deletions: u64,
 }

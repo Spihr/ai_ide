@@ -3,11 +3,11 @@
 use crate::error::{classify_hunk_apply_failure, GitError};
 use crate::exec::{normalize_path, Runner};
 use crate::model::{
-    ChangesetFile, ConflictKind, ConflictResolution, ConflictSide, EntryKind, GitBranches,
-    GitChangeset, GitCheckoutOutcome, GitCommitOutcome, GitConflict, GitConflictOutcome, GitDiff,
-    GitFetchOutcome, GitFileHunks, GitHunkOutcome, GitPullOutcome, GitPushOutcome, GitRefUpdate,
-    GitStageOutcome, GitStashApplyOutcome, GitStashDropOutcome, GitStashEntry, GitStashOutcome,
-    GitStatus, HunkSelector, MAX_PULL_CHANGED_PATHS,
+    ChangesetFile, ChangesetRun, ConflictKind, ConflictResolution, ConflictSide, EntryKind,
+    GitBranches, GitChangeset, GitCheckoutOutcome, GitCommitOutcome, GitConflict,
+    GitConflictOutcome, GitDiff, GitFetchOutcome, GitFileHunks, GitHunkOutcome, GitPullOutcome,
+    GitPushOutcome, GitRefUpdate, GitStageOutcome, GitStashApplyOutcome, GitStashDropOutcome,
+    GitStashEntry, GitStashOutcome, GitStatus, HunkSelector, MAX_PULL_CHANGED_PATHS,
 };
 use crate::parse::{
     hunk_patch, parse_branches, parse_diff, parse_status, scan_conflict_text, ParsedDiffFile,
@@ -1367,6 +1367,7 @@ impl GitRepo {
         &self,
         branch: &str,
         context_lines: Option<u32>,
+        path: Option<&str>,
     ) -> Result<GitDiff, GitError> {
         if branch.trim().is_empty() {
             return Err(GitError::Invalid("分支名不能为空".into()));
@@ -1374,11 +1375,18 @@ impl GitRepo {
         let context = context_lines.unwrap_or(3).min(100);
         let unified = format!("--unified={context}");
         let range = format!("HEAD...{branch}");
-        let output = self.runner().execute(
-            &[],
-            &["diff", "--no-color", "--no-ext-diff", &unified, &range],
-            None,
-        )?;
+        let mut args = vec![
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            unified.as_str(),
+            range.as_str(),
+        ];
+        if let Some(path) = path.filter(|value| !value.trim().is_empty()) {
+            args.push("--");
+            args.push(path);
+        }
+        let output = self.runner().execute(&[], &args, None)?;
         if !output.success {
             return Err(GitError::Command {
                 args: format!("diff HEAD...{branch}"),
@@ -1410,6 +1418,7 @@ impl GitRepo {
             return Err(GitError::Invalid("至少给一个分支".into()));
         }
         let mut files: BTreeMap<String, ChangesetFile> = BTreeMap::new();
+        let mut runs: Vec<ChangesetRun> = Vec::new();
         for branch in branches {
             if branch.trim().is_empty() {
                 return Err(GitError::Invalid("分支名不能为空".into()));
@@ -1425,6 +1434,7 @@ impl GitRepo {
                     code: output.code,
                 });
             }
+            let mut run_files = Vec::new();
             for line in String::from_utf8_lossy(&output.stdout).lines() {
                 let mut parts = line.split('\t');
                 let additions = parts.next().and_then(|value| value.parse::<u64>().ok());
@@ -1447,7 +1457,21 @@ impl GitRepo {
                 entry.additions += additions;
                 entry.deletions += deletions;
                 entry.branches.push(branch.clone());
+                run_files.push(ChangesetFile {
+                    path: path.to_string(),
+                    additions,
+                    deletions,
+                    branches: vec![branch.clone()],
+                });
             }
+            let total_additions = run_files.iter().map(|file| file.additions).sum();
+            let total_deletions = run_files.iter().map(|file| file.deletions).sum();
+            runs.push(ChangesetRun {
+                branch: branch.clone(),
+                files: run_files,
+                total_additions,
+                total_deletions,
+            });
         }
         let files: Vec<ChangesetFile> = files.into_values().collect();
         let total_additions = files.iter().map(|file| file.additions).sum();
@@ -1455,6 +1479,7 @@ impl GitRepo {
         Ok(GitChangeset {
             branches: branches.to_vec(),
             files,
+            runs,
             total_additions,
             total_deletions,
         })
@@ -1913,7 +1938,7 @@ mod tests {
         fs::write(wt.join("b.txt"), "two\n").expect("写 worktree");
         worktree.commit_all("aiide run").expect("提交");
         let preview = repo
-            .diff_branch("aiide/run-merge", None)
+            .diff_branch("aiide/run-merge", None, None)
             .expect("预览分支 diff");
         assert!(preview.diff.contains("+two"), "{}", preview.diff);
         let outcome = repo
@@ -1959,7 +1984,13 @@ mod tests {
             .changeset(&["aiide/cs-1".to_string(), "aiide/cs-2".to_string()])
             .expect("变更集");
         assert_eq!(changeset.files.len(), 2);
+        assert_eq!(changeset.runs.len(), 2);
         assert_eq!(changeset.total_additions, 3);
+        let file_diff = repo
+            .diff_branch("aiide/cs-1", None, Some("one.txt"))
+            .expect("单文件 diff");
+        assert!(file_diff.diff.contains("+1"));
+        assert!(!file_diff.diff.contains("two.txt"));
         assert!(changeset
             .files
             .iter()

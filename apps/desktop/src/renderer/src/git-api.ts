@@ -356,11 +356,13 @@ export const gitApi = {
     workspaceId: string | null
     branch: string
     contextLines?: number
+    path?: string
   }): Promise<GitDiffResult> =>
     window.aiide.request(Methods.git.diffBranch, {
       ...withWorkspace(input.workspaceId),
       branch: input.branch,
-      context_lines: input.contextLines ?? 3
+      context_lines: input.contextLines ?? 3,
+      path: input.path ?? null
     }) as Promise<GitDiffResult>,
 
   /** 多个 run 分支的合并变更集。 */
