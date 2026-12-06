@@ -5,8 +5,14 @@ import type { SkillInfo } from '@ai-ide/shared-types'
 import { parseSkillCommand } from './agent-skill-command'
 
 const SKILLS: SkillInfo[] = [
-  { id: 'review', name: 'Review', description: '审查清单' },
-  { id: 'plugin__demo__review', name: 'Plugin Review', description: '插件审查' }
+  { id: 'review', name: 'Review', description: '审查清单', source: 'workspace' },
+  {
+    id: 'plugin__demo__review',
+    name: 'Plugin Review',
+    description: '插件审查',
+    source: 'plugin',
+    pluginId: 'demo'
+  }
 ]
 
 describe('/skill 文本命令', () => {

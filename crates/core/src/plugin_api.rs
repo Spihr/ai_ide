@@ -2478,11 +2478,33 @@ fn summary_from_record(
     requested: &[String],
     granted: &[String],
 ) -> PluginSummary {
+    let meta: serde_json::Value =
+        serde_json::from_str(&record.manifest_json).unwrap_or(serde_json::Value::Null);
+    let meta_str = |key: &str| {
+        meta.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
     PluginSummary {
         id: record.id.clone(),
         name: record.name.clone(),
         version: record.version.clone(),
         description: record.description.clone(),
+        author: meta_str("author"),
+        homepage: meta_str("homepage"),
+        license: meta_str("license"),
+        icon: meta_str("icon"),
+        tags: meta
+            .get("tags")
+            .and_then(serde_json::Value::as_array)
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
         state: state_of(record),
         capabilities: requested.to_vec(),
         granted_capabilities: granted.to_vec(),

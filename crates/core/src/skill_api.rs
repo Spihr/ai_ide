@@ -25,10 +25,21 @@ pub async fn list(peer: &Peer, state: &AppState, req: &Request) {
     };
     let skills = ai_ide_agent::skills::discover_all(&workspace.root, &sources)
         .into_iter()
-        .map(|skill| SkillInfo {
-            id: skill.id,
-            name: skill.name,
-            description: skill.description,
+        .map(|skill| {
+            let (source, plugin_id) = match skill.id.strip_prefix("plugin__") {
+                Some(rest) => {
+                    let plugin = rest.split("__").next().unwrap_or(rest);
+                    ("plugin".to_string(), Some(plugin.to_string()))
+                }
+                None => ("workspace".to_string(), None),
+            };
+            SkillInfo {
+                id: skill.id,
+                name: skill.name,
+                description: skill.description,
+                source,
+                plugin_id,
+            }
         })
         .collect();
     peer.respond(&req.id, &SkillListResult { skills }).await;

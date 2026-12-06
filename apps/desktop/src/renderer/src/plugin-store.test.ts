@@ -79,6 +79,7 @@ function plugin(id: string, patch: Partial<PluginSummary> = {}): PluginSummary {
     name: id,
     version: '0.1.0',
     description: '示例插件',
+    tags: [],
     state: 'needs_grant',
     capabilities: ['fs:read'],
     granted_capabilities: [],

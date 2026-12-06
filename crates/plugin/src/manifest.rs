@@ -153,6 +153,17 @@ pub struct Manifest {
     pub version: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// 市场元数据（P5-03）：作者、主页、许可证、图标、标签，全部可选。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     pub plugin_api: String,
     pub main: String,
     pub capabilities: Vec<String>,
@@ -389,6 +400,11 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
     let plugin_api = required_str(obj, "pluginApi", &mut errors);
     let main = required_str(obj, "main", &mut errors);
     let description = optional_str(obj, "description", &mut errors);
+    let author = optional_str(obj, "author", &mut errors);
+    let homepage = optional_str(obj, "homepage", &mut errors);
+    let license = optional_str(obj, "license", &mut errors);
+    let icon = optional_str(obj, "icon", &mut errors);
+    let tags = string_array(obj, "tags", false, &mut errors).unwrap_or_default();
     let capabilities = string_array(obj, "capabilities", true, &mut errors);
     let subscriptions = string_array(obj, "subscriptions", false, &mut errors).unwrap_or_default();
     let timeout_ms = optional_timeout(obj, &mut errors);
@@ -921,6 +937,11 @@ pub fn validate(root: &Path, raw: &Value) -> Result<ValidatedManifest, Vec<Viola
         name: name.unwrap_or_default(),
         version: version.unwrap_or_default(),
         description,
+        author,
+        homepage,
+        license,
+        icon,
+        tags,
         plugin_api: plugin_api.unwrap_or_default(),
         main: entry.clone().unwrap_or_default(),
         capabilities: normalized_caps,

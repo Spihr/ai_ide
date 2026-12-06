@@ -3885,6 +3885,21 @@ pub struct PluginSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub description: Option<String>,
+    /// 市场元数据（P5-03）：作者、主页、许可证、图标、标签。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub homepage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub license: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
     /// 当前状态。
     pub state: PluginState,
     /// 清单**申请**的能力（如 `fs.read`、`net.fetch`）。
@@ -4694,6 +4709,13 @@ pub struct SkillInfo {
     pub id: String,
     pub name: String,
     pub description: String,
+    /// 来源：`workspace` 或 `plugin`（P5-03）。
+    #[serde(default)]
+    pub source: String,
+    /// 插件贡献技能时对应的插件 id。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub plugin_id: Option<String>,
 }
 
 /// `skill.list` 响应。
@@ -5447,6 +5469,11 @@ mod tests {
             name: "Demo Hello".into(),
             version: "0.1.0".into(),
             description: None,
+            author: None,
+            homepage: None,
+            license: None,
+            icon: None,
+            tags: Vec::new(),
             state: PluginState::Disabled,
             capabilities: vec!["fs.read".into()],
             granted_capabilities: vec![],

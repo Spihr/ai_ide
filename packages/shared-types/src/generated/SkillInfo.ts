@@ -3,4 +3,12 @@
 /**
  * 一个可用技能（工作区或插件贡献）。
  */
-export type SkillInfo = { id: string, name: string, description: string, };
+export type SkillInfo = { id: string, name: string, description: string, 
+/**
+ * 来源：`workspace` 或 `plugin`（P5-03）。
+ */
+source: string, 
+/**
+ * 插件贡献技能时对应的插件 id。
+ */
+pluginId?: string, };

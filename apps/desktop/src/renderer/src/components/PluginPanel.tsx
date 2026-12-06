@@ -361,6 +361,26 @@ export function PluginPanel(): React.JSX.Element {
                     ? ` · ${plugin.description}`
                     : ''}
                 </div>
+                {plugin.author !== undefined ||
+                plugin.license !== undefined ||
+                plugin.homepage !== undefined ||
+                (plugin.tags ?? []).length > 0 ? (
+                  <div className="ai-list__meta" data-testid={`plugin-meta-${plugin.id}`}>
+                    {plugin.author !== undefined ? `作者：${plugin.author}` : ''}
+                    {plugin.license !== undefined ? ` · ${plugin.license}` : ''}
+                    {(plugin.tags ?? []).length > 0
+                      ? ` · ${(plugin.tags ?? []).join(' / ')}`
+                      : ''}
+                    {plugin.homepage !== undefined ? (
+                      <>
+                        {' · '}
+                        <a href={plugin.homepage} target="_blank" rel="noreferrer">
+                          主页
+                        </a>
+                      </>
+                    ) : null}
+                  </div>
+                ) : null}
                 <div className="ai-list__meta" data-testid={`plugin-caps-${plugin.id}`}>
                   {plugin.capabilities.length === 0
                     ? '未申请任何能力'

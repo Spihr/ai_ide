@@ -221,6 +221,7 @@ export function AgentPanel(): React.JSX.Element {
           {skills.map((skill) => (
             <option key={skill.id} value={skill.id}>
               {skill.name}
+              {skill.source === 'plugin' ? '（插件）' : ''}
             </option>
           ))}
         </select>

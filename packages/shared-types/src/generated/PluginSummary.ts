@@ -25,6 +25,10 @@ version: string,
  */
 description?: string, 
 /**
+ * 市场元数据（P5-03）：作者、主页、许可证、图标、标签。
+ */
+author?: string, homepage?: string, license?: string, icon?: string, tags: Array<string>, 
+/**
  * 当前状态。
  */
 state: PluginState, 

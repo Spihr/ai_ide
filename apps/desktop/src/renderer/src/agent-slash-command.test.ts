@@ -4,7 +4,9 @@ import type { SkillInfo } from '@ai-ide/shared-types'
 
 import { parseSlashCommand, SLASH_HELP } from './agent-slash-command'
 
-const SKILLS: SkillInfo[] = [{ id: 'review', name: 'Review', description: '审查清单' }]
+const SKILLS: SkillInfo[] = [
+  { id: 'review', name: 'Review', description: '审查清单', source: 'workspace' }
+]
 
 describe('统一 slash 命令', () => {
   it('普通输入不是命令', () => {
