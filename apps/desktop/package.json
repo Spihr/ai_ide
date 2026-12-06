@@ -1,7 +1,7 @@
 {
   "name": "@ai-ide/desktop",
   "productName": "AI IDE",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Electron 外壳：进程编排、策略闸门与 UI 宿主",
   "main": "./out/main/index.js",

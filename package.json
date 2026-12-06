@@ -1,6 +1,6 @@
 {
   "name": "ai-ide",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "AI IDE —— Electron 外壳 + Rust 内核的桌面 AI 开发环境",
   "license": "MIT",

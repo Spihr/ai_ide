@@ -1,5 +1,7 @@
 # AI IDE
 
+> 当前版本：**0.3.0**（2026-12-06）· 发布说明 [`docs/70-0.3.0发布说明.md`](./docs/70-0.3.0发布说明.md)
+
 本地优先、模型可插拔的 AI 原生代码编辑器。
 
 外壳为 **Electron + React + TypeScript**，内核为 **Rust**，两者通过 **JSON-RPC 2.0 over stdio（NDJSON）** 通信。
