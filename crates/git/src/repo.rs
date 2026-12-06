@@ -1301,6 +1301,59 @@ impl GitRepo {
         Runner::new(self.root.clone())
     }
 
+    /// 在仓库旁创建独立 worktree 与分支（P4-05 隔离原语）。
+    ///
+    /// `path` 必须是绝对路径；分支名限定 `aiide/` 前缀，避免误建到用户分支命名空间。
+    pub fn worktree_add(&self, path: &std::path::Path, branch: &str) -> Result<(), GitError> {
+        if !branch.starts_with("aiide/") || branch.len() > 120 {
+            return Err(GitError::Invalid(
+                "worktree 分支名必须以 aiide/ 开头且不超过 120 字符".into(),
+            ));
+        }
+        if !path.is_absolute() {
+            return Err(GitError::Invalid("worktree 路径必须是绝对路径".into()));
+        }
+        let path = path.to_string_lossy().to_string();
+        self.runner().execute_checked(
+            &[],
+            &["worktree", "add", "-b", branch, &path, "HEAD"],
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// 删除 worktree（`--force`：Agent 可能留下未提交文件）。
+    pub fn worktree_remove(&self, path: &std::path::Path) -> Result<(), GitError> {
+        let path = path.to_string_lossy().to_string();
+        self.runner()
+            .execute_checked(&[], &["worktree", "remove", "--force", &path], None)?;
+        Ok(())
+    }
+
+    /// 把工作树里所有改动提交到当前分支；没有改动返回 `false`。
+    pub fn commit_all(&self, message: &str) -> Result<bool, GitError> {
+        if message.trim().is_empty() {
+            return Err(GitError::Invalid("提交信息不能为空".into()));
+        }
+        self.runner().execute_checked(&[], &["add", "-A"], None)?;
+        let output = self
+            .runner()
+            .execute(&[], &["commit", "-F", "-"], Some(message))?;
+        if output.success {
+            return Ok(true);
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if stderr.contains("nothing to commit") || stdout.contains("nothing to commit") {
+            return Ok(false);
+        }
+        Err(GitError::Command {
+            args: "commit -F -".into(),
+            stderr: stderr.trim().to_string(),
+            code: output.code,
+        })
+    }
+
     /// 当前分支名；分离头指针时为 `None`（`symbolic-ref` 退出码 1）。
     fn symbolic_ref(&self) -> Result<Option<String>, GitError> {
         let value =
@@ -1628,6 +1681,39 @@ mod tests {
                 return;
             }
         };
+    }
+
+    #[test]
+    fn worktree_add_commit_and_remove() {
+        require_git!();
+        let temp = TempRepo::new("worktree");
+        temp.write("a.txt", "one\n");
+        temp.git(&["add", "-A"]);
+        temp.git(&["commit", "-q", "-m", "init"]);
+        let repo = GitRepo::open(temp.path()).expect("打开仓库");
+        let wt = temp.path().with_file_name(format!(
+            "{}-wt",
+            temp.path().file_name().unwrap().to_string_lossy()
+        ));
+        repo.worktree_add(&wt, "aiide/run-test")
+            .expect("建 worktree");
+        let worktree = GitRepo::open(&wt).expect("打开 worktree");
+        fs::write(wt.join("b.txt"), "two\n").expect("写 worktree");
+        assert!(worktree.commit_all("aiide run").expect("提交"));
+        assert!(!worktree.commit_all("aiide run").expect("空提交"));
+        repo.worktree_remove(&wt).expect("删 worktree");
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn worktree_rejects_unsafe_branch_and_path() {
+        require_git!();
+        let temp = TempRepo::new("worktree-invalid");
+        let repo = GitRepo::open(temp.path()).expect("打开仓库");
+        assert!(repo.worktree_add(temp.path(), "main").is_err());
+        assert!(repo
+            .worktree_add(Path::new("relative-wt"), "aiide/run-x")
+            .is_err());
     }
 
     #[test]
