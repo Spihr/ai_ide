@@ -103,6 +103,7 @@ pub mod state;
 pub mod sysinfo;
 pub mod terminal_api;
 pub mod version;
+pub mod worktree_cleanup;
 pub mod ws;
 
 use anyhow::Result;
@@ -155,6 +156,10 @@ pub async fn run() -> Result<()> {
             crate::scheduler::run(scheduler_peer, scheduler_state).await;
         });
     }
+    // P4-05：启动时清一次过期 worktree；只删工作树目录，分支保留。
+    tokio::spawn(async move {
+        let _ = tokio::task::spawn_blocking(crate::worktree_cleanup::cleanup_stale).await;
+    });
 
     // 内核日志的第三出口（P5 收口）：`core.log` 通知。
     //
