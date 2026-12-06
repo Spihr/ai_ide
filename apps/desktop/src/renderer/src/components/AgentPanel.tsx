@@ -21,6 +21,7 @@ import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
 import { parseSlashCommand } from '../agent-slash-command'
 import { agentApi } from '../agent-api'
 import { formatTokenUsage } from '../agent-usage'
+import { restoreCheckpoint } from '../checkpoint-store'
 import { gitApi } from '../git-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
@@ -304,6 +305,23 @@ export function AgentPanel(): React.JSX.Element {
                   data-kind={artifact.kind}
                 >
                   {artifact.title}
+                  {artifact.kind === 'checkpoint' ? (
+                    <button
+                      className="ai-button ai-button--tiny"
+                      type="button"
+                      data-testid="agent-restore-checkpoint"
+                      onClick={() => {
+                        if (!window.confirm(`恢复检查点 ${artifact.id}？当前工作区改动会被覆盖。`)) {
+                          return
+                        }
+                        void restoreCheckpoint(artifact.id).then((ok) => {
+                          setMergeHint(ok ? `已恢复检查点 ${artifact.id}` : '恢复检查点失败')
+                        })
+                      }}
+                    >
+                      恢复
+                    </button>
+                  ) : null}
                   {artifact.kind === 'worktree' ? (
                     <button
                       className="ai-button ai-button--tiny"
