@@ -31,6 +31,7 @@ export function GoalPanel(): React.JSX.Element {
   const [maxRounds, setMaxRounds] = useState('3')
   const [maxSteps, setMaxSteps] = useState('0')
   const [tokenBudget, setTokenBudget] = useState('0')
+  const [costBudget, setCostBudget] = useState('0')
   const [stats, setStats] = useState<BackgroundStats | null>(null)
   const [schedules, setSchedules] = useState<ScheduleView[]>([])
   const [scheduleGoalId, setScheduleGoalId] = useState('')
@@ -75,12 +76,15 @@ export function GoalPanel(): React.JSX.Element {
     const rounds = Number(maxRounds)
     const steps = Number(maxSteps)
     const tokens = Number(tokenBudget)
+    const cost = Number(costBudget)
     void createGoal({
       title,
       objective,
       maxRounds: Number.isFinite(rounds) && rounds > 0 ? Math.floor(rounds) : 3,
       maxSteps: Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0,
-      tokenBudget: Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0
+      tokenBudget: Number.isFinite(tokens) && tokens > 0 ? Math.floor(tokens) : 0,
+      costBudgetMicros:
+        Number.isFinite(cost) && cost > 0 ? Math.round(cost * 1_000_000) : 0
     }).then((ok) => {
       if (ok) {
         setTitle('')
@@ -182,6 +186,14 @@ export function GoalPanel(): React.JSX.Element {
           placeholder="token 预算（0 不限）"
           onChange={(event) => setTokenBudget(event.target.value)}
         />
+        <input
+          className="ai-input"
+          data-testid="goal-cost-budget"
+          value={costBudget}
+          inputMode="decimal"
+          placeholder="费用预算 $（0 不限）"
+          onChange={(event) => setCostBudget(event.target.value)}
+        />
         <button
           className="ai-button ai-button--primary"
           type="button"
@@ -206,9 +218,12 @@ export function GoalPanel(): React.JSX.Element {
               <span className="ai-list__meta">
                 {goal.title} · {STATUS_TEXT[goal.status] ?? goal.status} · {goal.rounds}/
                 {goal.max_rounds} 轮 · {goal.steps_used}/{goal.max_steps || '∞'} 步 ·{' '}
-                {goal.tokens_used}/{goal.token_budget || '∞'} tokens
-              </span>
-              <span className="ai-note">{goal.objective}</span>
+                {goal.tokens_used}/{goal.token_budget || '∞'} tokens · $
+                {(goal.cost_used_micros / 1_000_000).toFixed(4)}/
+                {goal.cost_budget_micros === 0
+                  ? '∞'
+                  : `$${(goal.cost_budget_micros / 1_000_000).toFixed(2)}`}
+              </span>              <span className="ai-note">{goal.objective}</span>
               <div className="ai-row">
                 {goal.status === 'active' ? (
                   <button

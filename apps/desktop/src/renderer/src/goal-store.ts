@@ -54,6 +54,7 @@ export async function createGoal(input: {
   maxRounds: number
   maxSteps: number
   tokenBudget: number
+  costBudgetMicros: number
 }): Promise<boolean> {
   try {
     await goalApi.create({
@@ -63,7 +64,8 @@ export async function createGoal(input: {
       workspace_path: null,
       max_rounds: input.maxRounds,
       max_steps: input.maxSteps,
-      token_budget: input.tokenBudget
+      token_budget: input.tokenBudget,
+      cost_budget_micros: input.costBudgetMicros
     })
     await refreshGoals()
     return true
@@ -82,7 +84,8 @@ export async function setGoalStatus(goalId: string, status: string): Promise<boo
       status,
       max_rounds: null,
       max_steps: null,
-      token_budget: null
+      token_budget: null,
+      cost_budget_micros: null
     })
     await refreshGoals()
     return true

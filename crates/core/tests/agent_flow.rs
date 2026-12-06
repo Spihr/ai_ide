@@ -1307,6 +1307,72 @@ fn worktree_isolation_keeps_original_clean() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P4-04：费用预算用尽后目标直接 completed。
+#[test]
+fn goal_cost_budget_stops_continuation() {
+    let data = TempDataDir::new("agent-goal-cost-budget");
+    let workspace = unique_temp_dir("ai-ide-agent-goal-cost-budget", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from cost budget\n").expect("README");
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn_with_env(
+        &data.root,
+        &[
+            ("AIIDE_PRICE_INPUT_PER_M", "1"),
+            ("AIIDE_PRICE_OUTPUT_PER_M", "1"),
+        ],
+    );
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "费用预算上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let created = core.ok(
+        "goal.create",
+        json!({
+            "title": "费用预算",
+            "objective": "只跑一轮",
+            "max_rounds": 5,
+            "cost_budget_micros": 10
+        }),
+    );
+    let goal_id = created["goal_id"].as_str().expect("goal_id");
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "读 README",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+            "goal_id": goal_id,
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let _ = wait_finished_for(&mut core, &run_id);
+    let mut goal = Value::Null;
+    for _ in 0..60 {
+        let listed = core.ok("goal.list", json!({ "limit": 10 }));
+        if let Some(item) = listed["goals"]
+            .as_array()
+            .expect("goals")
+            .iter()
+            .find(|goal| goal["goal_id"] == json!(goal_id))
+        {
+            if item["status"] == json!("completed") {
+                goal = item.clone();
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(goal["status"], json!("completed"));
+    assert!(goal["cost_used_micros"].as_i64().unwrap_or(0) >= 10);
+    assert_eq!(goal["rounds"], json!(1));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");

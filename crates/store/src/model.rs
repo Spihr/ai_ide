@@ -893,6 +893,9 @@ pub struct Goal {
     /// 总 token 预算；0 表示不限。
     pub token_budget: i64,
     pub tokens_used: i64,
+    /// 费用预算（微美元）；0 表示不限。
+    pub cost_budget_micros: i64,
+    pub cost_used_micros: i64,
     pub last_run_id: Option<String>,
     /// 启动该目标时使用的 `agent.start` 参数 JSON（P4-01 重启恢复）。
     pub launch_json: Option<String>,
@@ -910,6 +913,7 @@ pub struct NewGoal {
     pub max_rounds: i64,
     pub max_steps: i64,
     pub token_budget: i64,
+    pub cost_budget_micros: i64,
 }
 
 /// 目标的可选更新。
@@ -921,6 +925,7 @@ pub struct GoalPatch {
     pub max_rounds: Option<i64>,
     pub max_steps: Option<i64>,
     pub token_budget: Option<i64>,
+    pub cost_budget_micros: Option<i64>,
 }
 
 /// 一个目标定时任务（P4-03 第一刀：固定间隔）。

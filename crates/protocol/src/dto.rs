@@ -4725,6 +4725,11 @@ pub struct GoalView {
     pub token_budget: i64,
     #[ts(type = "number")]
     pub tokens_used: i64,
+    /// 费用预算（微美元）；0 表示不限。
+    #[ts(type = "number")]
+    pub cost_budget_micros: i64,
+    #[ts(type = "number")]
+    pub cost_used_micros: i64,
     #[serde(default)]
     pub last_run_id: Option<String>,
     #[ts(type = "number")]
@@ -4751,6 +4756,9 @@ pub struct GoalCreateParams {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub token_budget: Option<i64>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub cost_budget_micros: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -4788,6 +4796,9 @@ pub struct GoalUpdateParams {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub token_budget: Option<i64>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub cost_budget_micros: Option<i64>,
 }
 
 /// 后台队列统计（P4-02）。

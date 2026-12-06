@@ -15,4 +15,8 @@ max_steps: number, steps_used: number,
 /**
  * 总 token 预算；0 表示不限。
  */
-token_budget: number, tokens_used: number, last_run_id: string | null, created_at_ms: number, updated_at_ms: number, };
+token_budget: number, tokens_used: number, 
+/**
+ * 费用预算（微美元）；0 表示不限。
+ */
+cost_budget_micros: number, cost_used_micros: number, last_run_id: string | null, created_at_ms: number, updated_at_ms: number, };

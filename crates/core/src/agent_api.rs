@@ -1312,6 +1312,9 @@ pub async fn recover_goals(peer: Arc<Peer>, state: Arc<AppState>) {
         if goal.token_budget > 0 && goal.tokens_used >= goal.token_budget {
             continue;
         }
+        if goal.cost_budget_micros > 0 && goal.cost_used_micros >= goal.cost_budget_micros {
+            continue;
+        }
         let Some(launch) = goal.launch_json.as_deref() else {
             continue;
         };
@@ -1873,6 +1876,7 @@ async fn drive_run(
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
+    let cost_micros = usage.as_ref().map(estimate_cost_micros).unwrap_or(0);
     let artifacts = ctx
         .worktree
         .as_ref()
@@ -1919,6 +1923,7 @@ async fn drive_run(
                     &ctx.run_id,
                     ctx.steps.load(Ordering::SeqCst),
                     usage.as_ref().map(TokenUsage::total).unwrap_or(0),
+                    cost_micros,
                 )
                 .await
             {
@@ -1927,7 +1932,10 @@ async fn drive_run(
                 let rounds_left = goal.rounds < goal.max_rounds;
                 let steps_left = goal.max_steps == 0 || goal.steps_used < goal.max_steps;
                 let tokens_left = goal.token_budget == 0 || goal.tokens_used < goal.token_budget;
-                if goal.status == "active" && rounds_left && steps_left && tokens_left {
+                let cost_left =
+                    goal.cost_budget_micros == 0 || goal.cost_used_micros < goal.cost_budget_micros;
+                if goal.status == "active" && rounds_left && steps_left && tokens_left && cost_left
+                {
                     if let Some(state) = ctx.state.clone() {
                         let peer = Arc::clone(&ctx.peer);
                         let remaining_steps = if goal.max_steps > 0 {
@@ -2223,6 +2231,24 @@ fn last_assistant_text(messages: &[ChatMessage]) -> Option<String> {
         .iter()
         .rfind(|item| item.role == ChatRole::Assistant)
         .and_then(|item| non_empty(item.content.clone()))
+}
+
+/// 费用估算：按「美元 / 1M token」单价换算成微美元。
+///
+/// `cost_micros = tokens * price_per_million`（因为 1M token 的百万分之一 = 1 token，
+/// 1 美元 = 1e6 微美元，两个 1e6 约掉）。价格由环境变量提供，缺省 0（不估费）。
+fn estimate_cost_micros(usage: &TokenUsage) -> u64 {
+    let price = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .unwrap_or(0.0)
+    };
+    let input = price("AIIDE_PRICE_INPUT_PER_M");
+    let output = price("AIIDE_PRICE_OUTPUT_PER_M");
+    let micros = usage.input_tokens as f64 * input + usage.output_tokens as f64 * output;
+    micros.round().max(0.0) as u64
 }
 
 /// 取 run_id 前 8 位：检查点标题要短到能在列表里一眼看完。

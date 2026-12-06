@@ -194,6 +194,7 @@ mod tests {
                 max_rounds: 3,
                 max_steps: 0,
                 token_budget: 0,
+                cost_budget_micros: 0,
             })
             .await
             .expect("目标");

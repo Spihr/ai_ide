@@ -4,7 +4,8 @@ use crate::model::{now_millis, Goal, GoalPatch, NewGoal};
 use crate::{Result, Store};
 
 const SELECT_GOAL: &str = "SELECT id, title, objective, status, session_id, workspace_path, \
-     max_rounds, rounds, max_steps, steps_used, token_budget, tokens_used, last_run_id, launch_json, created_at, updated_at FROM goal";
+     max_rounds, rounds, max_steps, steps_used, token_budget, tokens_used, \
+     cost_budget_micros, cost_used_micros, last_run_id, launch_json, created_at, updated_at FROM goal";
 
 #[derive(Debug, sqlx::FromRow)]
 struct GoalRow {
@@ -20,6 +21,8 @@ struct GoalRow {
     steps_used: i64,
     token_budget: i64,
     tokens_used: i64,
+    cost_budget_micros: i64,
+    cost_used_micros: i64,
     last_run_id: Option<String>,
     launch_json: Option<String>,
     created_at: i64,
@@ -41,6 +44,8 @@ impl GoalRow {
             steps_used: self.steps_used,
             token_budget: self.token_budget,
             tokens_used: self.tokens_used,
+            cost_budget_micros: self.cost_budget_micros,
+            cost_used_micros: self.cost_used_micros,
             last_run_id: self.last_run_id,
             launch_json: self.launch_json,
             created_at: self.created_at,
@@ -56,8 +61,9 @@ impl Store {
         let now = now_millis();
         sqlx::query(
             "INSERT INTO goal (id, title, objective, status, session_id, workspace_path, \
-             max_rounds, rounds, max_steps, steps_used, token_budget, tokens_used, last_run_id, launch_json, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, 0, ?7, 0, ?8, 0, NULL, NULL, ?9, ?9)",
+             max_rounds, rounds, max_steps, steps_used, token_budget, tokens_used, \
+             cost_budget_micros, cost_used_micros, last_run_id, launch_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, 0, ?7, 0, ?8, 0, ?9, 0, NULL, NULL, ?10, ?10)",
         )
         .bind(&id)
         .bind(&new.title)
@@ -67,6 +73,7 @@ impl Store {
         .bind(new.max_rounds)
         .bind(new.max_steps)
         .bind(new.token_budget)
+        .bind(new.cost_budget_micros)
         .bind(now)
         .execute(&self.pool)
         .await?;
@@ -83,6 +90,8 @@ impl Store {
             steps_used: 0,
             token_budget: new.token_budget,
             tokens_used: 0,
+            cost_budget_micros: new.cost_budget_micros,
+            cost_used_micros: 0,
             last_run_id: None,
             launch_json: None,
             created_at: now,
@@ -134,8 +143,9 @@ impl Store {
              max_rounds = COALESCE(?4, max_rounds), \
              max_steps = COALESCE(?5, max_steps), \
              token_budget = COALESCE(?6, token_budget), \
-             updated_at = ?7 \
-             WHERE id = ?8",
+             cost_budget_micros = COALESCE(?7, cost_budget_micros), \
+             updated_at = ?8 \
+             WHERE id = ?9",
         )
         .bind(patch.title.as_deref())
         .bind(patch.objective.as_deref())
@@ -143,6 +153,7 @@ impl Store {
         .bind(patch.max_rounds)
         .bind(patch.max_steps)
         .bind(patch.token_budget)
+        .bind(patch.cost_budget_micros)
         .bind(now)
         .bind(id)
         .execute(&self.pool)
@@ -168,21 +179,24 @@ impl Store {
         run_id: &str,
         steps: u32,
         tokens: u64,
+        cost_micros: u64,
     ) -> Result<Option<Goal>> {
         let now = now_millis();
         sqlx::query(
             "UPDATE goal SET rounds = rounds + 1, steps_used = steps_used + ?1, \
-             tokens_used = tokens_used + ?2, \
-             last_run_id = ?3, updated_at = ?4, \
+             tokens_used = tokens_used + ?2, cost_used_micros = cost_used_micros + ?3, \
+             last_run_id = ?4, updated_at = ?5, \
              status = CASE \
                  WHEN rounds + 1 >= max_rounds THEN 'completed' \
                  WHEN max_steps > 0 AND steps_used + ?1 >= max_steps THEN 'completed' \
                  WHEN token_budget > 0 AND tokens_used + ?2 >= token_budget THEN 'completed' \
+                 WHEN cost_budget_micros > 0 AND cost_used_micros + ?3 >= cost_budget_micros THEN 'completed' \
                  ELSE status END \
-             WHERE id = ?5",
+             WHERE id = ?6",
         )
         .bind(i64::from(steps))
         .bind(tokens as i64)
+        .bind(cost_micros as i64)
         .bind(run_id)
         .bind(now)
         .bind(id)
