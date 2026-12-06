@@ -73,7 +73,8 @@ use ai_ide_protocol::dto::{
     GitPushResult, GitStageHunkParams, GitStageHunkResult, GitStageParams, GitStageResult,
     GitStashApplyParams, GitStashApplyResult, GitStashDropParams, GitStashDropResult,
     GitStashListParams, GitStashListResult, GitStashParams, GitStashResult, GitStatusParams,
-    GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult,
+    GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult, MergeBranchParams,
+    MergeBranchResult,
 };
 use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
 use std::sync::Arc;
@@ -634,6 +635,35 @@ pub async fn branches(peer: &Peer, state: &AppState, req: &Request) {
 // ---------------------------------------------------------------------------
 
 /// `git.checkout`：切换或新建分支。
+pub async fn merge_branch(peer: &Peer, state: &AppState, req: &Request) {
+    let params: MergeBranchParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let branch = params.branch;
+    let message = params
+        .message
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| format!("merge {branch}"));
+    match run(state, params.workspace_id.as_deref(), move |repo| {
+        repo.merge_branch(&branch, &message)
+    })
+    .await
+    {
+        Ok((_, outcome)) => {
+            peer.respond(
+                &req.id,
+                &MergeBranchResult {
+                    merged: outcome.merged,
+                    conflicts: outcome.conflicts,
+                },
+            )
+            .await
+        }
+        Err(err) => peer.respond_error(&req.id, &err).await,
+    }
+}
+
 pub async fn checkout(peer: &Peer, state: &AppState, req: &Request) {
     let params: GitCheckoutParams = match parse_params(req.params.as_ref()) {
         Ok(params) => params,

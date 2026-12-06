@@ -4873,6 +4873,23 @@ pub struct ScheduleDeleteResult {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MergeBranchParams {
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub branch: String,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MergeBranchResult {
+    pub merged: bool,
+    pub conflicts: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

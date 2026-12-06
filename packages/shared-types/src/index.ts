@@ -31,6 +31,8 @@ export type { ScheduleListResult } from "./generated/ScheduleListResult";
 export type { ScheduleUpdateParams } from "./generated/ScheduleUpdateParams";
 export type { ScheduleDeleteParams } from "./generated/ScheduleDeleteParams";
 export type { ScheduleDeleteResult } from "./generated/ScheduleDeleteResult";
+export type { MergeBranchParams } from "./generated/MergeBranchParams";
+export type { MergeBranchResult } from "./generated/MergeBranchResult";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -597,14 +599,14 @@ export const Methods = {
     list: "terminal.list",
   },
   git: {
-    status: "git.status",
-    diff: "git.diff",
+    status: "git.status",    diff: "git.diff",
     stage: "git.stage",
     commit: "git.commit",
     branches: "git.branches",
     // M6 切片四：分支切换 + 远端同步。`pull` 只有快进（`--ff-only`），`push` 只有
     // `--force-with-lease`——协议层不给「合并式拉取」和「裸强推」留字段。
     checkout: "git.checkout",
+    mergeBranch: "git.merge_branch",
     fetch: "git.fetch",
     pull: "git.pull",
     push: "git.push",

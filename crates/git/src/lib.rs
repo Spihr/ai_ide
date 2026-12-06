@@ -66,7 +66,7 @@ pub use model::{
     GitPushOutcome, GitRefUpdate, GitStageOutcome, GitStashApplyOutcome, GitStashDropOutcome,
     GitStashEntry, GitStashOutcome, GitStatus, GitStatusEntry, HunkSelector,
 };
-pub use repo::{GitRepo, GitService};
+pub use repo::{GitRepo, GitService, MergeOutcome};
 
 /// diff 文本的字节上限。超过就截断（只切尾部），避免一次全量 diff 把协议帧撑爆。
 pub const DIFF_LIMIT_BYTES: usize = 1024 * 1024;

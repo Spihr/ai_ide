@@ -21,6 +21,7 @@ import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
 import { parseSlashCommand } from '../agent-slash-command'
 import { agentApi } from '../agent-api'
 import { formatTokenUsage } from '../agent-usage'
+import { gitApi } from '../git-api'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
@@ -56,6 +57,7 @@ export function AgentPanel(): React.JSX.Element {
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [skillId, setSkillId] = useState('')
   const [worktree, setWorktree] = useState(false)
+  const [mergeHint, setMergeHint] = useState<string | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -240,6 +242,12 @@ export function AgentPanel(): React.JSX.Element {
         </div>
       ) : null}
 
+      {mergeHint !== null ? (
+        <div className="ai-note" data-testid="agent-merge-hint">
+          {mergeHint}
+        </div>
+      ) : null}
+
       {agent.hint !== null ? (
         <div className="ai-result ai-result--bad" data-testid="agent-hint">
           {agent.hint}
@@ -265,6 +273,29 @@ export function AgentPanel(): React.JSX.Element {
                 .map((artifact) => (
                   <span className="ai-note" key={artifact.id} data-testid="agent-run-worktree">
                     {artifact.title}
+                    <button
+                      className="ai-button ai-button--tiny"
+                      type="button"
+                      data-testid="agent-merge-worktree"
+                      onClick={() => {
+                        void gitApi
+                          .mergeBranch({
+                            workspaceId: null,
+                            branch: artifact.id,
+                            message: `merge ${artifact.id}`
+                          })
+                          .then((result) => {
+                            setMergeHint(
+                              result.merged
+                                ? `已合并 ${artifact.id}`
+                                : `合并冲突：${result.conflicts.join('、')}`
+                            )
+                          })
+                          .catch((error: unknown) => setMergeHint(`合并失败：${String(error)}`))
+                      }}
+                    >
+                      合并
+                    </button>
                   </span>
                 ))}
               <span className="agent-run__status" data-testid="agent-run-status">

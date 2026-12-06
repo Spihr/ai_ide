@@ -42,6 +42,14 @@ pub struct GitRepo {
     prefix: String,
 }
 
+/// 一次分支合并的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeOutcome {
+    pub merged: bool,
+    /// 冲突文件（相对仓库根）；`merged=false` 时非空。
+    pub conflicts: Vec<String>,
+}
+
 impl GitRepo {
     /// 打开工作区根对应的仓库。
     ///
@@ -1354,6 +1362,50 @@ impl GitRepo {
         })
     }
 
+    /// 把 `branch` 合并进当前分支（`--no-ff`）。
+    ///
+    /// 返回 `merged=false` 且带冲突文件表示进入了冲突态；调用方决定是继续解决还是
+    /// `merge --abort`。这里不替用户自动 abort，避免把现场清掉。
+    pub fn merge_branch(&self, branch: &str, message: &str) -> Result<MergeOutcome, GitError> {
+        if branch.trim().is_empty() {
+            return Err(GitError::Invalid("分支名不能为空".into()));
+        }
+        if self.symbolic_ref()?.as_deref() == Some(branch) {
+            return Err(GitError::Invalid("不能把当前分支合并到自己".into()));
+        }
+        let output =
+            self.runner()
+                .execute(&[], &["merge", "--no-ff", "-m", message, branch], None)?;
+        if output.success {
+            return Ok(MergeOutcome {
+                merged: true,
+                conflicts: Vec::new(),
+            });
+        }
+        let conflicts = self
+            .runner()
+            .execute(&[], &["diff", "--name-only", "--diff-filter=U"], None)
+            .map(|result| {
+                String::from_utf8_lossy(&result.stdout)
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !conflicts.is_empty() {
+            return Ok(MergeOutcome {
+                merged: false,
+                conflicts,
+            });
+        }
+        Err(GitError::Command {
+            args: format!("merge {branch}"),
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            code: output.code,
+        })
+    }
+
     /// 当前分支名；分离头指针时为 `None`（`symbolic-ref` 退出码 1）。
     fn symbolic_ref(&self) -> Result<Option<String>, GitError> {
         let value =
@@ -1703,6 +1755,34 @@ mod tests {
         assert!(!worktree.commit_all("aiide run").expect("空提交"));
         repo.worktree_remove(&wt).expect("删 worktree");
         assert!(!wt.exists());
+    }
+
+    #[test]
+    fn merge_branch_fast_forwards_worktree_commit() {
+        require_git!();
+        let temp = TempRepo::new("merge-worktree");
+        temp.write("a.txt", "one\n");
+        temp.git(&["add", "-A"]);
+        temp.git(&["commit", "-q", "-m", "init"]);
+        let repo = GitRepo::open(temp.path()).expect("打开仓库");
+        let wt = temp.path().with_file_name(format!(
+            "{}-merge-wt",
+            temp.path().file_name().unwrap().to_string_lossy()
+        ));
+        repo.worktree_add(&wt, "aiide/run-merge")
+            .expect("建 worktree");
+        let worktree = GitRepo::open(&wt).expect("打开 worktree");
+        fs::write(wt.join("b.txt"), "two\n").expect("写 worktree");
+        worktree.commit_all("aiide run").expect("提交");
+        let outcome = repo
+            .merge_branch("aiide/run-merge", "merge aiide run")
+            .expect("合并");
+        assert!(outcome.merged);
+        assert!(
+            temp.path().join("b.txt").is_file(),
+            "合并后主工作区应有 b.txt"
+        );
+        repo.worktree_remove(&wt).expect("删 worktree");
     }
 
     #[test]

@@ -60,6 +60,7 @@
 | [55-M9-P4-05-worktree原语.md](./55-M9-P4-05-worktree原语.md) | M9 P4-05 第一刀（2026-12-06）：worktree 建/删/提交原语与测试；运行接入待做 |
 | [56-M9-P4-05-worktree接入.md](./56-M9-P4-05-worktree接入.md) | M9 P4-05 第二刀（2026-12-06）：`agent.start.worktree` 隔离运行与提交到 aiide 分支 |
 | [57-M9-P4-05-worktree清理.md](./57-M9-P4-05-worktree清理.md) | M9 P4-05 清理（2026-12-06）：过期 worktree TTL、git remove 回退与启动触发 |
+| [58-M9-P4-05-显式合并.md](./58-M9-P4-05-显式合并.md) | M9 P4-05 收口（2026-12-06）：`git.merge_branch` 与 artifact「合并」按钮 |
 
 ## 实现状态（截至 2026-10-25）
 

@@ -176,6 +176,7 @@ async fn handle_request(peer: &Peer, state: &Arc<AppState>, req: Request) {
         // 缺口第二批 Git 深化：会改仓库状态或触碰远端的九个方法。
         // 每个都路由到真实处理器，失败码独立（7006~7010），不统统折成 7003。
         methods::git::CHECKOUT => git_api::checkout(peer, state, &req).await,
+        methods::git::MERGE_BRANCH => git_api::merge_branch(peer, state, &req).await,
         methods::git::FETCH => git_api::fetch(peer, state, &req).await,
         methods::git::PULL => git_api::pull(peer, state, &req).await,
         methods::git::PUSH => git_api::push(peer, state, &req).await,

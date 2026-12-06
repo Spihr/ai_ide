@@ -36,6 +36,7 @@ import {
   type GitStashListResult,
   type GitStashResult,
   type GitStatusResult,
+  type MergeBranchResult,
   type GitUnstageHunkResult
 } from '@ai-ide/shared-types'
 
@@ -335,6 +336,18 @@ function withWorkspace(workspaceId: string | null): { workspace_id?: string } {
 export const gitApi = {
   status: (workspaceId: string | null): Promise<GitStatusResult> =>
     window.aiide.request(Methods.git.status, withWorkspace(workspaceId)) as Promise<GitStatusResult>,
+
+  /** 把分支合并进当前分支；冲突时返回冲突清单而不是抛错。 */
+  mergeBranch: (input: {
+    workspaceId: string | null
+    branch: string
+    message?: string
+  }): Promise<MergeBranchResult> =>
+    window.aiide.request(Methods.git.mergeBranch, {
+      ...withWorkspace(input.workspaceId),
+      branch: input.branch,
+      message: input.message ?? null
+    }) as Promise<MergeBranchResult>,
 
   diff: (input: {
     workspaceId: string | null
