@@ -24,6 +24,13 @@ export type { GoalListParams } from "./generated/GoalListParams";
 export type { GoalListResult } from "./generated/GoalListResult";
 export type { GoalUpdateParams } from "./generated/GoalUpdateParams";
 export type { BackgroundStats } from "./generated/BackgroundStats";
+export type { ScheduleView } from "./generated/ScheduleView";
+export type { ScheduleCreateParams } from "./generated/ScheduleCreateParams";
+export type { ScheduleListParams } from "./generated/ScheduleListParams";
+export type { ScheduleListResult } from "./generated/ScheduleListResult";
+export type { ScheduleUpdateParams } from "./generated/ScheduleUpdateParams";
+export type { ScheduleDeleteParams } from "./generated/ScheduleDeleteParams";
+export type { ScheduleDeleteResult } from "./generated/ScheduleDeleteResult";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -550,6 +557,12 @@ export const Methods = {
   },
   background: {
     stats: "background.stats",
+  },
+  schedule: {
+    create: "schedule.create",
+    list: "schedule.list",
+    update: "schedule.update",
+    delete: "schedule.delete",
   },
   session: {
     create: "session.create",

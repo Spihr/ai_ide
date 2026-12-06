@@ -4797,6 +4797,79 @@ pub struct BackgroundStats {
     pub running: u64,
 }
 
+/// 定时任务（P4-03 第一刀：固定间隔）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleView {
+    pub schedule_id: String,
+    pub goal_id: String,
+    pub title: String,
+    #[ts(type = "number")]
+    pub interval_seconds: i64,
+    pub enabled: bool,
+    #[ts(type = "number")]
+    pub next_run_at_ms: i64,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub last_run_at_ms: Option<i64>,
+    #[ts(type = "number")]
+    pub created_at_ms: i64,
+    #[ts(type = "number")]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleCreateParams {
+    pub goal_id: String,
+    pub title: String,
+    #[ts(type = "number")]
+    pub interval_seconds: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleListParams {
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleListResult {
+    pub schedules: Vec<ScheduleView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleUpdateParams {
+    pub schedule_id: String,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub interval_seconds: Option<i64>,
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub next_run_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleDeleteParams {
+    pub schedule_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct ScheduleDeleteResult {
+    pub ok: bool,
+    pub deleted: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

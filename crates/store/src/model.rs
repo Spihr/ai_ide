@@ -923,6 +923,36 @@ pub struct GoalPatch {
     pub token_budget: Option<i64>,
 }
 
+/// 一个目标定时任务（P4-03 第一刀：固定间隔）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schedule {
+    pub id: String,
+    pub goal_id: String,
+    pub title: String,
+    pub interval_seconds: i64,
+    pub enabled: bool,
+    pub next_run_at: i64,
+    pub last_run_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewSchedule {
+    pub goal_id: String,
+    pub title: String,
+    pub interval_seconds: i64,
+    pub next_run_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SchedulePatch {
+    pub title: Option<String>,
+    pub interval_seconds: Option<i64>,
+    pub enabled: Option<bool>,
+    pub next_run_at: Option<i64>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

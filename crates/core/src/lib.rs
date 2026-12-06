@@ -94,6 +94,8 @@ pub mod plugin_net;
 /// 插件工具注入（P3）：把 `plugin__<id>__<tool>` 挂到 agent 注册表。
 pub mod plugin_tools;
 pub mod provider_api;
+pub mod schedule_api;
+pub mod scheduler;
 pub mod session_api;
 pub mod session_export;
 pub mod skill_api;
@@ -144,6 +146,13 @@ pub async fn run() -> Result<()> {
         let recover_peer = Arc::clone(&peer);
         tokio::spawn(async move {
             crate::agent_api::recover_goals(recover_peer, recover_state).await;
+        });
+    }
+    {
+        let scheduler_state = Arc::clone(&state);
+        let scheduler_peer = Arc::clone(&peer);
+        tokio::spawn(async move {
+            crate::scheduler::run(scheduler_peer, scheduler_state).await;
         });
     }
 

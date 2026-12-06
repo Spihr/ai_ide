@@ -6,5 +6,6 @@ pub mod goal;
 pub mod message;
 pub mod permission;
 pub mod plugin;
+pub mod schedule;
 pub mod session;
 pub mod settings;
