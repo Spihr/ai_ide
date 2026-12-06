@@ -14,6 +14,7 @@
 | 协议 | `goal.create` / `goal.update` 支持 `token_budget`；`GoalView` 回 `token_budget` / `tokens_used` |
 | UI | 目标面板可输入 token 预算；列表显示 `tokens_used / token_budget`（0 显示 ∞） |
 | 测试 | `goal_token_budget_stops_continuation`：mock 每轮 30 token，预算 15，第一轮后 completed |
+| 运行卡片 | `agent-usage` 解析 `usage` JSON，运行头部显示 `total tokens（in / out）`；0/缺失不显示 |
 
 ## 2. 验证
 
@@ -32,7 +33,7 @@
 - **不含费用**：没有模型单价表，只累计 token；费用预算需要 provider 价格配置。
 - **usage 缺失按 0**：上游没报 usage 时不计入预算，只受轮次/步数约束。
 - 手动 `/continue` 仍不受目标预算保护；预算只拦自动续跑与恢复。
-- `agent_run.usage` 已有数据，但外壳运行卡片还没展示 token。
+- `agent_run.usage` 已有数据，运行卡片头部已展示 token；未展示缓存 token 与费用。
 
 ## 4. 下一刀
 

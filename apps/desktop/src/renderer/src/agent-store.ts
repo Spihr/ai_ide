@@ -141,6 +141,8 @@ export interface AgentRun {
   plan?: AgentTask[]
   /** 运行产物（检查点 / diff / 报告）。 */
   artifacts?: AgentArtifact[]
+  /** 内核回传的 token 用量（P4-04）；未报为 null。 */
+  usage?: unknown
   /** 关联的长期目标（P4-01，仅本机运行对象保留）。 */
   goalId?: string
   /** 本次运行使用的技能（P4-01 自动续跑用）。 */
@@ -224,6 +226,7 @@ function viewToRun(view: AgentRunView): AgentRun {
     summary: view.summary,
     plan: view.plan,
     artifacts: view.artifacts,
+    usage: view.usage,
     stopping: false
   }
 }

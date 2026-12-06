@@ -20,6 +20,7 @@ import { useAi } from '../ai-store'
 import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
 import { parseSlashCommand } from '../agent-slash-command'
 import { agentApi } from '../agent-api'
+import { formatTokenUsage } from '../agent-usage'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
@@ -243,6 +244,11 @@ export function AgentPanel(): React.JSX.Element {
               <span className="agent-run__goal" title={run.goal}>
                 {run.goal}
               </span>
+              {formatTokenUsage(run.usage) !== null ? (
+                <span className="ai-note" data-testid="agent-run-tokens">
+                  {formatTokenUsage(run.usage)}
+                </span>
+              ) : null}
               <span className="agent-run__status" data-testid="agent-run-status">
                 {run.status === 'running'
                   ? run.stopping
