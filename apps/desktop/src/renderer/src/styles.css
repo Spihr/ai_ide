@@ -2686,3 +2686,15 @@ button {
   background: var(--panel, #161b22);
 }
 
+.ai-markdown table {
+  border-collapse: collapse;
+  margin: 6px 0;
+}
+
+.ai-markdown th,
+.ai-markdown td {
+  border: 1px solid var(--border, #30363d);
+  padding: 4px 8px;
+  text-align: left;
+}
+
