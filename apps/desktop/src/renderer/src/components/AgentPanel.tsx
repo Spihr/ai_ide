@@ -296,11 +296,15 @@ export function AgentPanel(): React.JSX.Element {
                   {formatTokenUsage(run.usage)}
                 </span>
               ) : null}
-              {run.artifacts
-                ?.filter((artifact) => artifact.kind === 'worktree')
-                .map((artifact) => (
-                  <span className="ai-note" key={artifact.id} data-testid="agent-run-worktree">
-                    {artifact.title}
+              {run.artifacts?.map((artifact) => (
+                <span
+                  className="ai-note"
+                  key={`${artifact.kind}:${artifact.id}`}
+                  data-testid="agent-run-artifact"
+                  data-kind={artifact.kind}
+                >
+                  {artifact.title}
+                  {artifact.kind === 'worktree' ? (
                     <button
                       className="ai-button ai-button--tiny"
                       type="button"
@@ -327,8 +331,9 @@ export function AgentPanel(): React.JSX.Element {
                     >
                       合并
                     </button>
-                  </span>
-                ))}
+                  ) : null}
+                </span>
+              ))}
               <span className="agent-run__status" data-testid="agent-run-status">
                 {run.status === 'running'
                   ? run.stopping

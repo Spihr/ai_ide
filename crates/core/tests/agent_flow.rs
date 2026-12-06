@@ -1284,6 +1284,9 @@ fn worktree_isolation_keeps_original_clean() {
     assert!(artifacts
         .iter()
         .any(|item| item["kind"] == json!("worktree")));
+    assert!(artifacts
+        .iter()
+        .any(|item| item["kind"] == json!("checkpoint")));
 
     let merged = core.ok(
         "git.merge_branch",

@@ -1265,6 +1265,7 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
         profile,
         goal_id,
         skill_id: params.skill_id.clone(),
+        artifacts: Arc::new(Mutex::new(Vec::new())),
         worktree: worktree_path,
         usage: Arc::new(Mutex::new(None)),
         state: Some(Arc::clone(&state)),
@@ -1625,6 +1626,8 @@ struct RunCtx {
     profile: AgentProfile,
     /// 关联的长期目标（P4-01）：成功结束后推进轮次，达到上限自动 completed。
     goal_id: Option<String>,
+    /// 本次运行产生的产物（检查点 / worktree 等）；结束时落 `agent_run.artifacts`。
+    artifacts: Arc<Mutex<Vec<AgentArtifact>>>,
     /// 本次运行使用的技能：自动续跑沿用，避免下一轮丢掉技能。
     skill_id: Option<String>,
     /// 本次运行创建的 worktree（P4-05）；结束时提交到分支，原工作区不动。
@@ -1747,6 +1750,7 @@ pub(crate) fn spawn_child(
         profile: profile.clone(),
         goal_id: None,
         skill_id: None,
+        artifacts: Arc::new(Mutex::new(Vec::new())),
         worktree: None,
         usage: Arc::new(Mutex::new(None)),
         state: None,
@@ -1877,19 +1881,22 @@ async fn drive_run(
         .unwrap_or_else(|err| err.into_inner())
         .clone();
     let cost_micros = usage.as_ref().map(estimate_cost_micros).unwrap_or(0);
-    let artifacts = ctx
-        .worktree
-        .as_ref()
-        .map(|_| {
-            let branch = format!("aiide/run-{}", short_run_id(&ctx.run_id));
-            vec![AgentArtifact {
+    let mut artifacts = ctx
+        .artifacts
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    if ctx.worktree.is_some() {
+        let branch = format!("aiide/run-{}", short_run_id(&ctx.run_id));
+        if !artifacts.iter().any(|item| item.kind == "worktree") {
+            artifacts.push(AgentArtifact {
                 id: branch.clone(),
                 kind: "worktree".to_string(),
                 title: format!("隔离分支 {branch}"),
                 path: None,
-            }]
-        })
-        .unwrap_or_default();
+            });
+        }
+    }
     let usage_json = usage.as_ref().map(|value| {
         serde_json::json!({
             "input_tokens": value.input_tokens,
@@ -2186,6 +2193,18 @@ async fn run_loop(
     // 必须在 `outcome` 分支前做——被取消 / 撞上限的运行同样改过磁盘，同样该能回滚。
     if let Some(recorder) = &recorder {
         if let Some(checkpoint_id) = recorder.finish() {
+            if let Ok(mut artifacts) = ctx.artifacts.lock() {
+                artifacts.push(AgentArtifact {
+                    id: checkpoint_id.clone(),
+                    kind: "checkpoint".to_string(),
+                    title: format!(
+                        "检查点 {}（run {} 改动前）",
+                        checkpoint_id,
+                        short_run_id(&ctx.run_id)
+                    ),
+                    path: None,
+                });
+            }
             if let Some(store) = &ctx.store {
                 audit_api::record(
                     store,
