@@ -1167,6 +1167,29 @@ fn goal_token_budget_stops_continuation() {
     assert!(goal["tokens_used"].as_i64().unwrap_or(0) >= 15);
     assert_eq!(goal["rounds"], json!(1), "token 预算用尽后不应再起第二轮");
 
+    // 把目标重新打开后，启动前也必须被预算拦下（而不是等跑完再 completed）。
+    let _ = core.ok(
+        "goal.update",
+        json!({ "goal_id": goal_id, "status": "active" }),
+    );
+    let rejected = core.call(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "再跑一次",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 1,
+            "goal_id": goal_id,
+        }),
+    );
+    assert_eq!(rejected["error"]["code"], json!(-32602));
+    assert!(rejected["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("预算"));
+
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

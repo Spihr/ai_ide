@@ -944,6 +944,18 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
         };
         match store.get_goal(goal_id).await {
             Ok(Some(goal)) if goal.status == "active" => {
+                if goal.rounds >= goal.max_rounds {
+                    let err = ErrorObject::invalid_params("目标轮次已用尽，不能再次启动");
+                    return peer.respond_error(&req.id, &err).await;
+                }
+                if goal.max_steps > 0 && goal.steps_used >= goal.max_steps {
+                    let err = ErrorObject::invalid_params("目标步数预算已用尽，不能再次启动");
+                    return peer.respond_error(&req.id, &err).await;
+                }
+                if goal.token_budget > 0 && goal.tokens_used >= goal.token_budget {
+                    let err = ErrorObject::invalid_params("目标 token 预算已用尽，不能再次启动");
+                    return peer.respond_error(&req.id, &err).await;
+                }
                 if let Ok(launch) = serde_json::to_string(&params) {
                     if let Err(err) = store.set_goal_launch(goal_id, &launch).await {
                         warn!(goal_id, error = %err, "保存 goal 启动参数失败");
