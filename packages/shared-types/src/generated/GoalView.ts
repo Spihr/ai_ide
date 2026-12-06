@@ -7,4 +7,8 @@ export type GoalView = { goal_id: string, title: string, objective: string,
 /**
  * `active` / `paused` / `completed` / `blocked`
  */
-status: string, session_id: string | null, workspace_path: string | null, max_rounds: number, rounds: number, last_run_id: string | null, created_at_ms: number, updated_at_ms: number, };
+status: string, session_id: string | null, workspace_path: string | null, max_rounds: number, rounds: number, 
+/**
+ * 总步数预算；0 表示不限。
+ */
+max_steps: number, steps_used: number, last_run_id: string | null, created_at_ms: number, updated_at_ms: number, };

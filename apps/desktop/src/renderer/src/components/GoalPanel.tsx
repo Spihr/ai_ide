@@ -28,6 +28,7 @@ export function GoalPanel(): React.JSX.Element {
   const [title, setTitle] = useState('')
   const [objective, setObjective] = useState('')
   const [maxRounds, setMaxRounds] = useState('3')
+  const [maxSteps, setMaxSteps] = useState('0')
   const [stats, setStats] = useState<BackgroundStats | null>(null)
 
   useEffect(() => {
@@ -53,10 +54,12 @@ export function GoalPanel(): React.JSX.Element {
 
   const create = (): void => {
     const rounds = Number(maxRounds)
+    const steps = Number(maxSteps)
     void createGoal({
       title,
       objective,
-      maxRounds: Number.isFinite(rounds) && rounds > 0 ? Math.floor(rounds) : 3
+      maxRounds: Number.isFinite(rounds) && rounds > 0 ? Math.floor(rounds) : 3,
+      maxSteps: Number.isFinite(steps) && steps > 0 ? Math.floor(steps) : 0
     }).then((ok) => {
       if (ok) {
         setTitle('')
@@ -108,6 +111,14 @@ export function GoalPanel(): React.JSX.Element {
           placeholder="轮次上限"
           onChange={(event) => setMaxRounds(event.target.value)}
         />
+        <input
+          className="ai-input"
+          data-testid="goal-max-steps"
+          value={maxSteps}
+          inputMode="numeric"
+          placeholder="总步数预算（0 不限）"
+          onChange={(event) => setMaxSteps(event.target.value)}
+        />
         <button
           className="ai-button ai-button--primary"
           type="button"
@@ -131,7 +142,7 @@ export function GoalPanel(): React.JSX.Element {
             <li className="ai-list__item" key={goal.goal_id} data-goal-id={goal.goal_id}>
               <span className="ai-list__meta">
                 {goal.title} · {STATUS_TEXT[goal.status] ?? goal.status} · {goal.rounds}/
-                {goal.max_rounds}
+                {goal.max_rounds} 轮 · {goal.steps_used}/{goal.max_steps || '∞'} 步
               </span>
               <span className="ai-note">{goal.objective}</span>
               <div className="ai-row">

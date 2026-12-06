@@ -4,7 +4,7 @@ use crate::model::{now_millis, Goal, GoalPatch, NewGoal};
 use crate::{Result, Store};
 
 const SELECT_GOAL: &str = "SELECT id, title, objective, status, session_id, workspace_path, \
-     max_rounds, rounds, last_run_id, launch_json, created_at, updated_at FROM goal";
+     max_rounds, rounds, max_steps, steps_used, last_run_id, launch_json, created_at, updated_at FROM goal";
 
 #[derive(Debug, sqlx::FromRow)]
 struct GoalRow {
@@ -16,6 +16,8 @@ struct GoalRow {
     workspace_path: Option<String>,
     max_rounds: i64,
     rounds: i64,
+    max_steps: i64,
+    steps_used: i64,
     last_run_id: Option<String>,
     launch_json: Option<String>,
     created_at: i64,
@@ -33,6 +35,8 @@ impl GoalRow {
             workspace_path: self.workspace_path,
             max_rounds: self.max_rounds,
             rounds: self.rounds,
+            max_steps: self.max_steps,
+            steps_used: self.steps_used,
             last_run_id: self.last_run_id,
             launch_json: self.launch_json,
             created_at: self.created_at,
@@ -48,8 +52,8 @@ impl Store {
         let now = now_millis();
         sqlx::query(
             "INSERT INTO goal (id, title, objective, status, session_id, workspace_path, \
-             max_rounds, rounds, last_run_id, launch_json, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, 0, NULL, NULL, ?7, ?7)",
+             max_rounds, rounds, max_steps, steps_used, last_run_id, launch_json, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, 'active', ?4, ?5, ?6, 0, ?7, 0, NULL, NULL, ?8, ?8)",
         )
         .bind(&id)
         .bind(&new.title)
@@ -57,6 +61,7 @@ impl Store {
         .bind(new.session_id.as_deref())
         .bind(new.workspace_path.as_deref())
         .bind(new.max_rounds)
+        .bind(new.max_steps)
         .bind(now)
         .execute(&self.pool)
         .await?;
@@ -69,6 +74,8 @@ impl Store {
             workspace_path: new.workspace_path,
             max_rounds: new.max_rounds,
             rounds: 0,
+            max_steps: new.max_steps,
+            steps_used: 0,
             last_run_id: None,
             launch_json: None,
             created_at: now,
@@ -118,13 +125,15 @@ impl Store {
              objective = COALESCE(?2, objective), \
              status = COALESCE(?3, status), \
              max_rounds = COALESCE(?4, max_rounds), \
-             updated_at = ?5 \
-             WHERE id = ?6",
+             max_steps = COALESCE(?5, max_steps), \
+             updated_at = ?6 \
+             WHERE id = ?7",
         )
         .bind(patch.title.as_deref())
         .bind(patch.objective.as_deref())
         .bind(patch.status.as_deref())
         .bind(patch.max_rounds)
+        .bind(patch.max_steps)
         .bind(now)
         .bind(id)
         .execute(&self.pool)
@@ -143,14 +152,19 @@ impl Store {
         Ok(())
     }
 
-    /// 运行收尾时记账：轮次 +1，记录最近 run；达到上限自动完成。
-    pub async fn advance_goal(&self, id: &str, run_id: &str) -> Result<Option<Goal>> {
+    /// 运行收尾时记账：轮次 +1、步数累加；达到轮次或步数上限自动完成。
+    pub async fn advance_goal(&self, id: &str, run_id: &str, steps: u32) -> Result<Option<Goal>> {
         let now = now_millis();
         sqlx::query(
-            "UPDATE goal SET rounds = rounds + 1, last_run_id = ?1, updated_at = ?2, \
-             status = CASE WHEN rounds + 1 >= max_rounds THEN 'completed' ELSE status END \
-             WHERE id = ?3",
+            "UPDATE goal SET rounds = rounds + 1, steps_used = steps_used + ?1, \
+             last_run_id = ?2, updated_at = ?3, \
+             status = CASE \
+                 WHEN rounds + 1 >= max_rounds THEN 'completed' \
+                 WHEN max_steps > 0 AND steps_used + ?1 >= max_steps THEN 'completed' \
+                 ELSE status END \
+             WHERE id = ?4",
         )
+        .bind(i64::from(steps))
         .bind(run_id)
         .bind(now)
         .bind(id)

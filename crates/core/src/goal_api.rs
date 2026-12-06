@@ -11,6 +11,7 @@ use crate::state::AppState;
 
 const DEFAULT_ROUNDS: i64 = 3;
 const MAX_ROUNDS: i64 = 100;
+const MAX_STEPS: i64 = 100_000;
 const STATUSES: &[&str] = &["active", "paused", "completed", "blocked"];
 
 fn parse<T: serde::de::DeserializeOwned>(
@@ -38,6 +39,8 @@ fn to_view(goal: Goal) -> GoalView {
         workspace_path: goal.workspace_path,
         max_rounds: goal.max_rounds,
         rounds: goal.rounds,
+        max_steps: goal.max_steps,
+        steps_used: goal.steps_used,
         last_run_id: goal.last_run_id,
         created_at_ms: goal.created_at,
         updated_at_ms: goal.updated_at,
@@ -67,6 +70,7 @@ pub async fn create(peer: &Peer, state: &AppState, req: &Request) {
         .max_rounds
         .unwrap_or(DEFAULT_ROUNDS)
         .clamp(1, MAX_ROUNDS);
+    let max_steps = params.max_steps.unwrap_or(0).clamp(0, MAX_STEPS);
     let store = match store_of(state) {
         Ok(store) => store,
         Err(err) => return peer.respond_error(&req.id, &err).await,
@@ -80,6 +84,7 @@ pub async fn create(peer: &Peer, state: &AppState, req: &Request) {
                 .workspace_path
                 .filter(|value| !value.trim().is_empty()),
             max_rounds,
+            max_steps,
         })
         .await
     {
@@ -139,6 +144,7 @@ pub async fn update(peer: &Peer, state: &AppState, req: &Request) {
         && params.objective.is_none()
         && params.status.is_none()
         && params.max_rounds.is_none()
+        && params.max_steps.is_none()
     {
         return peer
             .respond_error(
@@ -173,6 +179,7 @@ pub async fn update(peer: &Peer, state: &AppState, req: &Request) {
         objective: params.objective,
         status: params.status,
         max_rounds: params.max_rounds.map(|value| value.clamp(1, MAX_ROUNDS)),
+        max_steps: params.max_steps.map(|value| value.clamp(0, MAX_STEPS)),
     };
     match store.update_goal(&params.goal_id, patch).await {
         Ok(Some(goal)) => peer.respond(&req.id, &to_view(goal)).await,

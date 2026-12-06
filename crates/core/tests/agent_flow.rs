@@ -1042,6 +1042,70 @@ fn agent_run_advances_goal_rounds() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P4-04：步数预算用尽后目标直接 completed，不再自动续跑。
+#[test]
+fn goal_step_budget_stops_continuation() {
+    let data = TempDataDir::new("agent-goal-budget");
+    let workspace = unique_temp_dir("ai-ide-agent-goal-budget", "ws");
+    std::fs::write(workspace.join("README.md"), "hello from budget\n").expect("README");
+    let upstream = MockProvider::start();
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "预算上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let created = core.ok(
+        "goal.create",
+        json!({
+            "title": "预算",
+            "objective": "只跑一步",
+            "max_rounds": 5,
+            "max_steps": 1
+        }),
+    );
+    let goal_id = created["goal_id"].as_str().expect("goal_id");
+
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "读 README",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+            "goal_id": goal_id,
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let _ = wait_finished_for(&mut core, &run_id);
+
+    let mut goal = Value::Null;
+    for _ in 0..60 {
+        let listed = core.ok("goal.list", json!({ "limit": 10 }));
+        if let Some(item) = listed["goals"]
+            .as_array()
+            .expect("goals")
+            .iter()
+            .find(|goal| goal["goal_id"] == json!(goal_id))
+        {
+            if item["status"] == json!("completed") {
+                goal = item.clone();
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(goal["status"], json!("completed"));
+    assert_eq!(goal["steps_used"], json!(1));
+    assert_eq!(goal["rounds"], json!(1), "预算用尽后不应再起第二轮");
+    let listed = core.ok("agent.list", json!({ "limit": 10 }));
+    assert_eq!(listed["runs"].as_array().expect("runs").len(), 1);
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");

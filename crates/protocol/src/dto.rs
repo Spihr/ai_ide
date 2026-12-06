@@ -4712,6 +4712,11 @@ pub struct GoalView {
     pub max_rounds: i64,
     #[ts(type = "number")]
     pub rounds: i64,
+    /// 总步数预算；0 表示不限。
+    #[ts(type = "number")]
+    pub max_steps: i64,
+    #[ts(type = "number")]
+    pub steps_used: i64,
     #[serde(default)]
     pub last_run_id: Option<String>,
     #[ts(type = "number")]
@@ -4732,6 +4737,9 @@ pub struct GoalCreateParams {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub max_rounds: Option<i64>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub max_steps: Option<i64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -4763,6 +4771,9 @@ pub struct GoalUpdateParams {
     #[serde(default)]
     #[ts(type = "number | null")]
     pub max_rounds: Option<i64>,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub max_steps: Option<i64>,
 }
 
 /// 后台队列统计（P4-02）。

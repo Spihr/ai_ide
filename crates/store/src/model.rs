@@ -887,6 +887,9 @@ pub struct Goal {
     pub workspace_path: Option<String>,
     pub max_rounds: i64,
     pub rounds: i64,
+    /// 总步数预算；0 表示不限。
+    pub max_steps: i64,
+    pub steps_used: i64,
     pub last_run_id: Option<String>,
     /// 启动该目标时使用的 `agent.start` 参数 JSON（P4-01 重启恢复）。
     pub launch_json: Option<String>,
@@ -902,6 +905,7 @@ pub struct NewGoal {
     pub session_id: Option<String>,
     pub workspace_path: Option<String>,
     pub max_rounds: i64,
+    pub max_steps: i64,
 }
 
 /// 目标的可选更新。
@@ -911,6 +915,7 @@ pub struct GoalPatch {
     pub objective: Option<String>,
     pub status: Option<String>,
     pub max_rounds: Option<i64>,
+    pub max_steps: Option<i64>,
 }
 
 #[cfg(test)]

@@ -1251,6 +1251,9 @@ pub async fn recover_goals(peer: Arc<Peer>, state: Arc<AppState>) {
         if goal.rounds >= goal.max_rounds {
             continue;
         }
+        if goal.max_steps > 0 && goal.steps_used >= goal.max_steps {
+            continue;
+        }
         let Some(launch) = goal.launch_json.as_deref() else {
             continue;
         };
@@ -1808,19 +1811,29 @@ async fn drive_run(
     // P4-01：只有成功结束才推进目标轮次；失败/取消保持 active，交给用户或续跑策略判断。
     if status == AgentRunStatus::Completed {
         if let (Some(store), Some(goal_id)) = (&ctx.store, ctx.goal_id.as_deref()) {
-            if let Err(err) = store.advance_goal(goal_id, &ctx.run_id).await {
+            if let Err(err) = store
+                .advance_goal(goal_id, &ctx.run_id, ctx.steps.load(Ordering::SeqCst))
+                .await
+            {
                 warn!(goal_id, run_id = %ctx.run_id, error = %err, "目标轮次推进失败");
             } else if let Ok(Some(goal)) = store.get_goal(goal_id).await {
-                if goal.status == "active" && goal.rounds < goal.max_rounds {
+                let rounds_left = goal.rounds < goal.max_rounds;
+                let steps_left = goal.max_steps == 0 || goal.steps_used < goal.max_steps;
+                if goal.status == "active" && rounds_left && steps_left {
                     if let Some(state) = ctx.state.clone() {
                         let peer = Arc::clone(&ctx.peer);
+                        let remaining_steps = if goal.max_steps > 0 {
+                            Some((goal.max_steps - goal.steps_used).max(1) as u32)
+                        } else {
+                            None
+                        };
                         let params = AgentStartParams {
                             session_id: ctx.session_id.clone(),
                             model_ref: ctx.model_ref.clone(),
                             goal: goal.objective.clone(),
                             mode: ctx.mode,
                             context_refs: Vec::new(),
-                            max_steps: None,
+                            max_steps: remaining_steps,
                             permissions_override: Some(ctx.override_rules.clone()),
                             workspace_id: None,
                             profile_id: Some(ctx.profile_id.clone()),
