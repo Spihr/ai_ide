@@ -11,4 +11,8 @@ status: string, session_id: string | null, workspace_path: string | null, max_ro
 /**
  * 总步数预算；0 表示不限。
  */
-max_steps: number, steps_used: number, last_run_id: string | null, created_at_ms: number, updated_at_ms: number, };
+max_steps: number, steps_used: number, 
+/**
+ * 总 token 预算；0 表示不限。
+ */
+token_budget: number, tokens_used: number, last_run_id: string | null, created_at_ms: number, updated_at_ms: number, };

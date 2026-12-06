@@ -41,6 +41,8 @@ fn to_view(goal: Goal) -> GoalView {
         rounds: goal.rounds,
         max_steps: goal.max_steps,
         steps_used: goal.steps_used,
+        token_budget: goal.token_budget,
+        tokens_used: goal.tokens_used,
         last_run_id: goal.last_run_id,
         created_at_ms: goal.created_at,
         updated_at_ms: goal.updated_at,
@@ -71,6 +73,10 @@ pub async fn create(peer: &Peer, state: &AppState, req: &Request) {
         .unwrap_or(DEFAULT_ROUNDS)
         .clamp(1, MAX_ROUNDS);
     let max_steps = params.max_steps.unwrap_or(0).clamp(0, MAX_STEPS);
+    let token_budget = params
+        .token_budget
+        .unwrap_or(0)
+        .clamp(0, i64::from(u32::MAX));
     let store = match store_of(state) {
         Ok(store) => store,
         Err(err) => return peer.respond_error(&req.id, &err).await,
@@ -85,6 +91,7 @@ pub async fn create(peer: &Peer, state: &AppState, req: &Request) {
                 .filter(|value| !value.trim().is_empty()),
             max_rounds,
             max_steps,
+            token_budget,
         })
         .await
     {
@@ -145,6 +152,7 @@ pub async fn update(peer: &Peer, state: &AppState, req: &Request) {
         && params.status.is_none()
         && params.max_rounds.is_none()
         && params.max_steps.is_none()
+        && params.token_budget.is_none()
     {
         return peer
             .respond_error(
@@ -180,6 +188,9 @@ pub async fn update(peer: &Peer, state: &AppState, req: &Request) {
         status: params.status,
         max_rounds: params.max_rounds.map(|value| value.clamp(1, MAX_ROUNDS)),
         max_steps: params.max_steps.map(|value| value.clamp(0, MAX_STEPS)),
+        token_budget: params
+            .token_budget
+            .map(|value| value.clamp(0, i64::from(u32::MAX))),
     };
     match store.update_goal(&params.goal_id, patch).await {
         Ok(Some(goal)) => peer.respond(&req.id, &to_view(goal)).await,

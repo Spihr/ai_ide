@@ -128,12 +128,31 @@ pub struct TurnRequest {
 }
 
 /// 一轮模型调用的输出。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TokenUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+}
+
+impl TokenUsage {
+    pub fn total(&self) -> u64 {
+        self.input_tokens.saturating_add(self.output_tokens)
+    }
+
+    pub fn add(&mut self, other: &Self) {
+        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TurnReply {
     /// 助手正文；可为空串（典型的「直接调工具、不说话」）。
     pub content: String,
     /// 请求执行的工具调用；为空即表示收工。
     pub tool_calls: Vec<ChatToolCall>,
+    /// 本轮上游回传的 token 用量；上游没报时为 `None`。
+    pub usage: Option<TokenUsage>,
 }
 
 impl TurnReply {
@@ -142,6 +161,7 @@ impl TurnReply {
         Self {
             content: content.into(),
             tool_calls: Vec::new(),
+            usage: None,
         }
     }
 
@@ -150,7 +170,15 @@ impl TurnReply {
         Self {
             content: content.into(),
             tool_calls,
+            usage: None,
         }
+    }
+
+    /// 附上本轮 usage。
+    #[must_use]
+    pub fn with_usage(mut self, usage: Option<TokenUsage>) -> Self {
+        self.usage = usage;
+        self
     }
 }
 
@@ -179,6 +207,8 @@ pub struct RunOutcome {
     pub appended: usize,
     /// 回灌给模型的失败摘要；不算致命错误，但值得暴露给上层做埋点。
     pub assistant_errors: Vec<String>,
+    /// 本次运行累计 token 用量；上游全程没报时为 `None`。
+    pub usage: Option<TokenUsage>,
 }
 
 impl RunOutcome {
@@ -350,6 +380,7 @@ impl<'a> AgentLoop<'a> {
             steps: 0,
             appended: 0,
             assistant_errors: Vec::new(),
+            usage: None,
         };
         let specs = self.registry.specs();
         let available = self.registry.names().join(", ");
@@ -390,6 +421,12 @@ impl<'a> AgentLoop<'a> {
                     tools: specs.clone(),
                 })
                 .await?;
+            if let Some(usage) = &reply.usage {
+                state
+                    .usage
+                    .get_or_insert_with(TokenUsage::default)
+                    .add(usage);
+            }
             state.rounds += 1;
 
             // 模型跑完刚好被点了「停止」：到此打住，不再执行这一轮的调用。
@@ -761,6 +798,7 @@ struct State {
     steps: u32,
     appended: usize,
     assistant_errors: Vec<String>,
+    usage: Option<TokenUsage>,
 }
 
 impl State {
@@ -772,6 +810,7 @@ impl State {
             steps: self.steps,
             appended: self.appended,
             assistant_errors: self.assistant_errors,
+            usage: self.usage,
         }
     }
 }

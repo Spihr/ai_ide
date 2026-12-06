@@ -37,7 +37,7 @@ use std::time::Duration;
 use ai_ide_agent::{
     orchestrator::ChildRun, AgentError, AgentLoop, AgentProfile, ApprovalReply, ApprovalRequest,
     Decider, Hooks, ModelTurn, PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason,
-    ToolContext, ToolRegistry, TurnReply, TurnRequest,
+    TokenUsage, ToolContext, ToolRegistry, TurnReply, TurnRequest,
 };
 use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
@@ -1212,6 +1212,7 @@ pub async fn start(peer: &Peer, state: Arc<AppState>, req: &Request) {
         profile,
         goal_id,
         skill_id: params.skill_id.clone(),
+        usage: Arc::new(Mutex::new(None)),
         state: Some(Arc::clone(&state)),
         override_rules: params.permissions_override.clone().unwrap_or_default(),
         steps,
@@ -1252,6 +1253,9 @@ pub async fn recover_goals(peer: Arc<Peer>, state: Arc<AppState>) {
             continue;
         }
         if goal.max_steps > 0 && goal.steps_used >= goal.max_steps {
+            continue;
+        }
+        if goal.token_budget > 0 && goal.tokens_used >= goal.token_budget {
             continue;
         }
         let Some(launch) = goal.launch_json.as_deref() else {
@@ -1566,6 +1570,8 @@ struct RunCtx {
     goal_id: Option<String>,
     /// 本次运行使用的技能：自动续跑沿用，避免下一轮丢掉技能。
     skill_id: Option<String>,
+    /// 本次运行累计 token 用量；落库与目标预算用。
+    usage: Arc<Mutex<Option<TokenUsage>>>,
     /// 根运行的 AppState；自动续跑要复用它重新走 `agent.start`。子 run 为 None。
     state: Option<Arc<AppState>>,
     model_ref: ModelRef,
@@ -1682,6 +1688,7 @@ pub(crate) fn spawn_child(
         profile: profile.clone(),
         goal_id: None,
         skill_id: None,
+        usage: Arc::new(Mutex::new(None)),
         state: None,
         model_ref: model_ref.clone(),
         llm: context.llm.clone(),
@@ -1791,6 +1798,18 @@ async fn drive_run(
     };
 
     let steps = ctx.steps.load(Ordering::SeqCst);
+    let usage = ctx
+        .usage
+        .lock()
+        .unwrap_or_else(|err| err.into_inner())
+        .clone();
+    let usage_json = usage.as_ref().map(|value| {
+        serde_json::json!({
+            "input_tokens": value.input_tokens,
+            "output_tokens": value.output_tokens,
+            "total_tokens": value.total(),
+        })
+    });
     // 先收尾运行树，再发事件：`agent.list` 与 UI 的 finished 处理看到的终态一致。
     if let Some(store) = &ctx.store {
         if let Err(err) = store
@@ -1799,7 +1818,7 @@ async fn drive_run(
                 status,
                 summary.as_deref(),
                 steps,
-                None,
+                usage_json.as_ref(),
                 &[],
                 None,
             )
@@ -1812,14 +1831,20 @@ async fn drive_run(
     if status == AgentRunStatus::Completed {
         if let (Some(store), Some(goal_id)) = (&ctx.store, ctx.goal_id.as_deref()) {
             if let Err(err) = store
-                .advance_goal(goal_id, &ctx.run_id, ctx.steps.load(Ordering::SeqCst))
+                .advance_goal(
+                    goal_id,
+                    &ctx.run_id,
+                    ctx.steps.load(Ordering::SeqCst),
+                    usage.as_ref().map(TokenUsage::total).unwrap_or(0),
+                )
                 .await
             {
                 warn!(goal_id, run_id = %ctx.run_id, error = %err, "目标轮次推进失败");
             } else if let Ok(Some(goal)) = store.get_goal(goal_id).await {
                 let rounds_left = goal.rounds < goal.max_rounds;
                 let steps_left = goal.max_steps == 0 || goal.steps_used < goal.max_steps;
-                if goal.status == "active" && rounds_left && steps_left {
+                let tokens_left = goal.token_budget == 0 || goal.tokens_used < goal.token_budget;
+                if goal.status == "active" && rounds_left && steps_left && tokens_left {
                     if let Some(state) = ctx.state.clone() {
                         let peer = Arc::clone(&ctx.peer);
                         let remaining_steps = if goal.max_steps > 0 {
@@ -2043,6 +2068,11 @@ async fn run_loop(
     let outcome = runner
         .run_cancellable(&tool_ctx, messages, &ctx.cancelled)
         .await;
+    if let Ok(outcome) = &outcome {
+        if let Ok(mut slot) = ctx.usage.lock() {
+            *slot = outcome.usage.clone();
+        }
+    }
 
     // M9 P0：本轮新增的助手 / 工具消息落库。放在检查点之前也行，但放在
     // 「检查点定稿」之前能让审计与消息的顺序更接近真实发生顺序。
@@ -2197,12 +2227,13 @@ impl ModelTurn for ProviderTurn {
                         call.apply(id, name, arguments_delta);
                     }
                 }
-                StreamEvent::Usage(_) | StreamEvent::Finished { .. } => {}
+                StreamEvent::Usage(_) => {}
+                StreamEvent::Finished { .. } => {}
             }
         }
 
-        match upstream.await {
-            Ok(Ok(_usage)) => {}
+        let usage = match upstream.await {
+            Ok(Ok(final_usage)) => Some(final_usage),
             // 取消不是故障：返回一条空回复，循环下一轮开头就会看到取消旗标并收手。
             // 这里若报错，用户自己按的「停止」会被当成运行失败。
             Ok(Err(LlmError::Cancelled)) => return Ok(TurnReply::text_only(String::new())),
@@ -2212,13 +2243,20 @@ impl ModelTurn for ProviderTurn {
                     "模型接入任务异常退出：{join_err}"
                 )))
             }
-        }
+        };
 
         let tool_calls = calls
             .into_iter()
             .filter_map(PendingCall::finish)
             .collect::<Vec<_>>();
-        Ok(TurnReply::with_tool_calls(content, tool_calls))
+        Ok(
+            TurnReply::with_tool_calls(content, tool_calls).with_usage(usage.map(|value| {
+                TokenUsage {
+                    input_tokens: value.prompt_tokens,
+                    output_tokens: value.completion_tokens,
+                }
+            })),
+        )
     }
 }
 
@@ -3000,6 +3038,7 @@ mod tests {
             steps: 64,
             appended: 3,
             assistant_errors: Vec::new(),
+            usage: None,
         };
         let note = exhausted_summary(&outcome);
         assert!(note.contains("64"), "要交代撞的是哪个上限：{note}");

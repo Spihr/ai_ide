@@ -79,6 +79,6 @@ pub use permission::{
 pub use profile::{AgentProfile, ContextPolicy, PermissionMode, ToolFilter};
 pub use registry::{Tool, ToolContext, ToolOutcome, ToolRegistry};
 pub use runner::{
-    AgentLoop, ModelTurn, RunLimits, RunOutcome, StopReason, TurnReply, TurnRequest, WriteHook,
-    DEFAULT_MAX_ROUNDS, DEFAULT_MAX_STEPS,
+    AgentLoop, ModelTurn, RunLimits, RunOutcome, StopReason, TokenUsage, TurnReply, TurnRequest,
+    WriteHook, DEFAULT_MAX_ROUNDS, DEFAULT_MAX_STEPS,
 };
