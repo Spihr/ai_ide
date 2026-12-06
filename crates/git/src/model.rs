@@ -94,6 +94,25 @@ pub struct GitDiff {
     pub truncated: bool,
 }
 
+/// 跨分支变更集里的一个文件。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChangesetFile {
+    pub path: String,
+    pub additions: u64,
+    pub deletions: u64,
+    /// 哪些分支改了这个文件。
+    pub branches: Vec<String>,
+}
+
+/// 跨 run 的合并变更集。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitChangeset {
+    pub branches: Vec<String>,
+    pub files: Vec<ChangesetFile>,
+    pub total_additions: u64,
+    pub total_deletions: u64,
+}
+
 /// 一次暂存 / 取消暂存的结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitStageOutcome {

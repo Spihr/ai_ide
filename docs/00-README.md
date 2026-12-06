@@ -66,6 +66,7 @@
 | [61-M9-P5-01-present工具.md](./61-M9-P5-01-present工具.md) | M9 P5-01 第二刀（2026-12-06）：present 工具、document 产物与查看 UI |
 | [62-M9-P5-01-Markdown文档.md](./62-M9-P5-01-Markdown文档.md) | M9 P5-01 第三刀（2026-12-06）：安全 Markdown 渲染与文档详情面板 |
 | [63-M9-P5-01-CommonMark.md](./63-M9-P5-01-CommonMark.md) | M9 P5-01 第四刀（2026-12-06）：react-markdown + GFM 完整 CommonMark |
+| [64-M9-P5-02-跨run变更集.md](./64-M9-P5-02-跨run变更集.md) | M9 P5-02 第一刀（2026-12-06）：`git.changeset` 与运行面板聚合文件视图 |
 
 ## 实现状态（截至 2026-10-25）
 

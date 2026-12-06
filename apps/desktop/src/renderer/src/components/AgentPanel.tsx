@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 
-import type { AgentMode, AgentRunStatus, SkillInfo } from '@ai-ide/shared-types'
+import type { AgentMode, AgentRunStatus, GitChangesetResult, SkillInfo } from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
@@ -64,6 +64,7 @@ export function AgentPanel(): React.JSX.Element {
   const [worktreeDiff, setWorktreeDiff] = useState<string | null>(null)
   const [documentContent, setDocumentContent] = useState<string | null>(null)
   const [documentTitle, setDocumentTitle] = useState('文档')
+  const [changeset, setChangeset] = useState<GitChangesetResult | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -147,6 +148,16 @@ export function AgentPanel(): React.JSX.Element {
       }
     })
   }
+
+  const worktreeBranches = Array.from(
+    new Set(
+      agent.runs.flatMap((run) =>
+        (run.artifacts ?? [])
+          .filter((artifact) => artifact.kind === 'worktree')
+          .map((artifact) => artifact.id)
+      )
+    )
+  )
 
   return (
     <div className="ai-section" data-testid="agent-panel">
@@ -302,6 +313,52 @@ export function AgentPanel(): React.JSX.Element {
         <div className="ai-note" data-testid="agent-merge-hint">
           {mergeHint}
         </div>
+      ) : null}
+
+      {worktreeBranches.length > 0 ? (
+        <div className="ai-row">
+          <button
+            className="ai-button ai-button--tiny"
+            type="button"
+            data-testid="agent-changeset"
+            onClick={() => {
+              void gitApi
+                .changeset({ workspaceId: null, branches: worktreeBranches })
+                .then(setChangeset)
+                .catch((error: unknown) => setMergeHint(`读取变更集失败：${String(error)}`))
+            }}
+          >
+            跨 run 变更集
+          </button>
+          {changeset !== null ? (
+            <span className="ai-note" data-testid="agent-changeset-total">
+              {changeset.files.length} 文件 · +{changeset.total_additions}/-
+              {changeset.total_deletions}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {changeset !== null && changeset.files.length > 0 ? (
+        <table className="ai-note" data-testid="agent-changeset-files">
+          <thead>
+            <tr>
+              <th>文件</th>
+              <th>+</th>
+              <th>-</th>
+              <th>分支</th>
+            </tr>
+          </thead>
+          <tbody>
+            {changeset.files.map((file) => (
+              <tr key={file.path}>
+                <td>{file.path}</td>
+                <td>{file.additions}</td>
+                <td>{file.deletions}</td>
+                <td>{file.branches.length}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       ) : null}
 
       {agent.hint !== null ? (

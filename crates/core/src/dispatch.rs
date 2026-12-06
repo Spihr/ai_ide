@@ -179,6 +179,7 @@ async fn handle_request(peer: &Peer, state: &Arc<AppState>, req: Request) {
         methods::git::MERGE_BRANCH => git_api::merge_branch(peer, state, &req).await,
         methods::git::MERGE_ABORT => git_api::merge_abort(peer, state, &req).await,
         methods::git::DIFF_BRANCH => git_api::diff_branch(peer, state, &req).await,
+        methods::git::CHANGESET => git_api::changeset(peer, state, &req).await,
         methods::git::FETCH => git_api::fetch(peer, state, &req).await,
         methods::git::PULL => git_api::pull(peer, state, &req).await,
         methods::git::PUSH => git_api::push(peer, state, &req).await,

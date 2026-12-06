@@ -3,17 +3,17 @@
 use crate::error::{classify_hunk_apply_failure, GitError};
 use crate::exec::{normalize_path, Runner};
 use crate::model::{
-    ConflictKind, ConflictResolution, ConflictSide, EntryKind, GitBranches, GitCheckoutOutcome,
-    GitCommitOutcome, GitConflict, GitConflictOutcome, GitDiff, GitFetchOutcome, GitFileHunks,
-    GitHunkOutcome, GitPullOutcome, GitPushOutcome, GitRefUpdate, GitStageOutcome,
-    GitStashApplyOutcome, GitStashDropOutcome, GitStashEntry, GitStashOutcome, GitStatus,
-    HunkSelector, MAX_PULL_CHANGED_PATHS,
+    ChangesetFile, ConflictKind, ConflictResolution, ConflictSide, EntryKind, GitBranches,
+    GitChangeset, GitCheckoutOutcome, GitCommitOutcome, GitConflict, GitConflictOutcome, GitDiff,
+    GitFetchOutcome, GitFileHunks, GitHunkOutcome, GitPullOutcome, GitPushOutcome, GitRefUpdate,
+    GitStageOutcome, GitStashApplyOutcome, GitStashDropOutcome, GitStashEntry, GitStashOutcome,
+    GitStatus, HunkSelector, MAX_PULL_CHANGED_PATHS,
 };
 use crate::parse::{
     hunk_patch, parse_branches, parse_diff, parse_status, scan_conflict_text, ParsedDiffFile,
 };
 use crate::{DIFF_LIMIT_BYTES, MAX_CONTEXT_LINES};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1401,6 +1401,65 @@ impl GitRepo {
         })
     }
 
+    /// 多个分支相对当前 HEAD 的合并变更集（P5-02）。
+    ///
+    /// 每个分支单独取 `--numstat` 后按路径并集；同一文件被多个分支改过时
+    /// additions/deletions 相加并记下分支名。它不是可合并的 patch，只是汇总视图。
+    pub fn changeset(&self, branches: &[String]) -> Result<GitChangeset, GitError> {
+        if branches.is_empty() {
+            return Err(GitError::Invalid("至少给一个分支".into()));
+        }
+        let mut files: BTreeMap<String, ChangesetFile> = BTreeMap::new();
+        for branch in branches {
+            if branch.trim().is_empty() {
+                return Err(GitError::Invalid("分支名不能为空".into()));
+            }
+            let range = format!("HEAD...{branch}");
+            let output =
+                self.runner()
+                    .execute(&[], &["diff", "--numstat", "--no-renames", &range], None)?;
+            if !output.success {
+                return Err(GitError::Command {
+                    args: format!("diff --numstat {range}"),
+                    stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                    code: output.code,
+                });
+            }
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut parts = line.split('\t');
+                let additions = parts.next().and_then(|value| value.parse::<u64>().ok());
+                let deletions = parts.next().and_then(|value| value.parse::<u64>().ok());
+                let path = parts.next().unwrap_or("").trim();
+                let (Some(additions), Some(deletions)) = (additions, deletions) else {
+                    continue;
+                };
+                if path.is_empty() {
+                    continue;
+                }
+                let entry = files
+                    .entry(path.to_string())
+                    .or_insert_with(|| ChangesetFile {
+                        path: path.to_string(),
+                        additions: 0,
+                        deletions: 0,
+                        branches: Vec::new(),
+                    });
+                entry.additions += additions;
+                entry.deletions += deletions;
+                entry.branches.push(branch.clone());
+            }
+        }
+        let files: Vec<ChangesetFile> = files.into_values().collect();
+        let total_additions = files.iter().map(|file| file.additions).sum();
+        let total_deletions = files.iter().map(|file| file.deletions).sum();
+        Ok(GitChangeset {
+            branches: branches.to_vec(),
+            files,
+            total_additions,
+            total_deletions,
+        })
+    }
+
     /// 中止进行中的合并（`git merge --abort`）。
     pub fn merge_abort(&self) -> Result<(), GitError> {
         self.runner()
@@ -1866,6 +1925,47 @@ mod tests {
             "合并后主工作区应有 b.txt"
         );
         repo.worktree_remove(&wt).expect("删 worktree");
+    }
+
+    #[test]
+    fn changeset_unions_two_worktree_branches() {
+        require_git!();
+        let temp = TempRepo::new("changeset");
+        temp.write("a.txt", "one\n");
+        temp.git(&["add", "-A"]);
+        temp.git(&["commit", "-q", "-m", "init"]);
+        let repo = GitRepo::open(temp.path()).expect("打开仓库");
+        let base = temp
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let wt1 = temp.path().with_file_name(format!("{base}-cs1"));
+        let wt2 = temp.path().with_file_name(format!("{base}-cs2"));
+        repo.worktree_add(&wt1, "aiide/cs-1").expect("wt1");
+        repo.worktree_add(&wt2, "aiide/cs-2").expect("wt2");
+        fs::write(wt1.join("one.txt"), "1\n2\n").expect("one");
+        fs::write(wt2.join("two.txt"), "3\n").expect("two");
+        GitRepo::open(&wt1)
+            .expect("open1")
+            .commit_all("cs1")
+            .expect("commit1");
+        GitRepo::open(&wt2)
+            .expect("open2")
+            .commit_all("cs2")
+            .expect("commit2");
+        let changeset = repo
+            .changeset(&["aiide/cs-1".to_string(), "aiide/cs-2".to_string()])
+            .expect("变更集");
+        assert_eq!(changeset.files.len(), 2);
+        assert_eq!(changeset.total_additions, 3);
+        assert!(changeset
+            .files
+            .iter()
+            .any(|file| file.path == "one.txt" && file.additions == 2));
+        repo.worktree_remove(&wt1).expect("rm1");
+        repo.worktree_remove(&wt2).expect("rm2");
     }
 
     #[test]

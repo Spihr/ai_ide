@@ -66,15 +66,15 @@ use ai_ide_git::{
     HunkSelector,
 };
 use ai_ide_protocol::dto::{
-    GitBranch, GitBranchesParams, GitBranchesResult, GitCheckoutParams, GitCheckoutResult,
-    GitCommitParams, GitCommitResult, GitConflictBlock, GitConflictReadParams,
-    GitConflictReadResult, GitConflictResolveParams, GitConflictResolveResult, GitDiffBranchParams,
-    GitDiffParams, GitDiffResult, GitFetchParams, GitFetchResult, GitPullParams, GitPullResult,
-    GitPushParams, GitPushResult, GitStageHunkParams, GitStageHunkResult, GitStageParams,
-    GitStageResult, GitStashApplyParams, GitStashApplyResult, GitStashDropParams,
-    GitStashDropResult, GitStashListParams, GitStashListResult, GitStashParams, GitStashResult,
-    GitStatusParams, GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult, MergeAbortParams,
-    MergeAbortResult, MergeBranchParams, MergeBranchResult,
+    GitBranch, GitBranchesParams, GitBranchesResult, GitChangesetFile, GitChangesetParams,
+    GitChangesetResult, GitCheckoutParams, GitCheckoutResult, GitCommitParams, GitCommitResult,
+    GitConflictBlock, GitConflictReadParams, GitConflictReadResult, GitConflictResolveParams,
+    GitConflictResolveResult, GitDiffBranchParams, GitDiffParams, GitDiffResult, GitFetchParams,
+    GitFetchResult, GitPullParams, GitPullResult, GitPushParams, GitPushResult, GitStageHunkParams,
+    GitStageHunkResult, GitStageParams, GitStageResult, GitStashApplyParams, GitStashApplyResult,
+    GitStashDropParams, GitStashDropResult, GitStashListParams, GitStashListResult, GitStashParams,
+    GitStashResult, GitStatusParams, GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult,
+    MergeAbortParams, MergeAbortResult, MergeBranchParams, MergeBranchResult,
 };
 use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
 use std::sync::Arc;
@@ -675,6 +675,39 @@ pub async fn merge_branch(peer: &Peer, state: &AppState, req: &Request) {
                 },
             )
             .await
+        }
+        Err(err) => peer.respond_error(&req.id, &err).await,
+    }
+}
+
+pub async fn changeset(peer: &Peer, state: &AppState, req: &Request) {
+    let params: GitChangesetParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let branches = params.branches;
+    match run(state, params.workspace_id.as_deref(), move |repo| {
+        repo.changeset(&branches)
+    })
+    .await
+    {
+        Ok((_, changeset)) => {
+            let result = GitChangesetResult {
+                branches: changeset.branches,
+                files: changeset
+                    .files
+                    .into_iter()
+                    .map(|file| GitChangesetFile {
+                        path: file.path,
+                        additions: file.additions,
+                        deletions: file.deletions,
+                        branches: file.branches,
+                    })
+                    .collect(),
+                total_additions: changeset.total_additions,
+                total_deletions: changeset.total_deletions,
+            };
+            peer.respond(&req.id, &result).await
         }
         Err(err) => peer.respond_error(&req.id, &err).await,
     }

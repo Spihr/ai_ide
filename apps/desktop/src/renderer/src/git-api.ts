@@ -22,6 +22,7 @@ import {
   Methods,
   type GitBranchesResult,
   type GitCheckoutResult,
+  type GitChangesetResult,
   type GitCommitResult,
   type GitConflictReadResult,
   type GitConflictResolveResult,
@@ -361,6 +362,16 @@ export const gitApi = {
       branch: input.branch,
       context_lines: input.contextLines ?? 3
     }) as Promise<GitDiffResult>,
+
+  /** 多个 run 分支的合并变更集。 */
+  changeset: (input: {
+    workspaceId: string | null
+    branches: string[]
+  }): Promise<GitChangesetResult> =>
+    window.aiide.request(Methods.git.changeset, {
+      ...withWorkspace(input.workspaceId),
+      branches: input.branches
+    }) as Promise<GitChangesetResult>,
 
   /** 中止进行中的合并。 */
   abortMerge: (workspaceId: string | null): Promise<MergeAbortResult> =>

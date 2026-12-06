@@ -4931,6 +4931,36 @@ pub struct GitDiffBranchParams {
     pub context_lines: Option<u32>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitChangesetParams {
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub branches: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitChangesetFile {
+    pub path: String,
+    #[ts(type = "number")]
+    pub additions: u64,
+    #[ts(type = "number")]
+    pub deletions: u64,
+    pub branches: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitChangesetResult {
+    pub branches: Vec<String>,
+    pub files: Vec<GitChangesetFile>,
+    #[ts(type = "number")]
+    pub total_additions: u64,
+    #[ts(type = "number")]
+    pub total_deletions: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
