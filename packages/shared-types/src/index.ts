@@ -17,6 +17,8 @@
 // ---- 帧与错误 ----
 export type { ErrorCode } from "./generated/ErrorCode";
 export type { SkillInfo } from "./generated/SkillInfo";
+export type { SkillDetail } from "./generated/SkillDetail";
+export type { SkillGetParams } from "./generated/SkillGetParams";
 export type { SkillListResult } from "./generated/SkillListResult";
 export type { GoalView } from "./generated/GoalView";
 export type { GoalCreateParams } from "./generated/GoalCreateParams";
@@ -559,6 +561,7 @@ export const Methods = {
   },
   skill: {
     list: "skill.list",
+    get: "skill.get",
   },
   goal: {
     create: "goal.create",

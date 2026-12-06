@@ -14,7 +14,13 @@
 
 import { useCallback, useEffect, useState } from 'react'
 
-import type { AgentMode, AgentRunStatus, GitChangesetResult, SkillInfo } from '@ai-ide/shared-types'
+import type {
+  AgentMode,
+  AgentRunStatus,
+  GitChangesetResult,
+  SkillDetail,
+  SkillInfo
+} from '@ai-ide/shared-types'
 
 import { useAi } from '../ai-store'
 import { loadSkillForSession, saveSkillForSession } from '../agent-skill-memory'
@@ -26,6 +32,7 @@ import { restoreCheckpoint } from '../checkpoint-store'
 import { gitApi } from '../git-api'
 import { MarkdownView } from '../markdown'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
+import { skillApi } from '../skill-api'
 import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
 import { GoalPanel } from './GoalPanel'
@@ -76,6 +83,7 @@ export function AgentPanel(): React.JSX.Element {
   const [documentContent, setDocumentContent] = useState<string | null>(null)
   const [documentTitle, setDocumentTitle] = useState('文档')
   const [changeset, setChangeset] = useState<GitChangesetResult | null>(null)
+  const [skillDetail, setSkillDetail] = useState<SkillDetail | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -234,6 +242,21 @@ export function AgentPanel(): React.JSX.Element {
         >
           刷新
         </button>
+        <button
+          className="ai-button ai-button--tiny"
+          type="button"
+          data-testid="agent-skill-detail"
+          disabled={skillId === ''}
+          onClick={() => {
+            if (skillId === '') return
+            void skillApi
+              .get(skillId)
+              .then(setSkillDetail)
+              .catch((error: unknown) => setMergeHint(`读取技能详情失败：${String(error)}`))
+          }}
+        >
+          技能详情
+        </button>
         <label className="ai-note" title="在独立 git worktree 中运行，结束后提交到 aiide/run-* 分支">
           <input
             type="checkbox"
@@ -296,6 +319,29 @@ export function AgentPanel(): React.JSX.Element {
             放弃合并
           </button>
         </div>
+      ) : null}
+
+      {skillDetail !== null ? (
+        <section className="ai-document" data-testid="agent-skill-detail-panel">
+          <div className="ai-row">
+            <strong>{skillDetail.name}</strong>
+            <span className="ai-note">
+              {skillDetail.source === 'plugin'
+                ? `插件 ${skillDetail.plugin_id ?? ''}`
+                : '工作区技能'}
+            </span>
+            <button
+              className="ai-button ai-button--tiny"
+              type="button"
+              data-testid="agent-skill-detail-close"
+              onClick={() => setSkillDetail(null)}
+            >
+              关闭
+            </button>
+          </div>
+          <div className="ai-note">{skillDetail.description}</div>
+          <MarkdownView source={skillDetail.body} />
+        </section>
       ) : null}
 
       {documentContent !== null ? (

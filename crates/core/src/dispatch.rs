@@ -122,6 +122,7 @@ async fn handle_request(peer: &Peer, state: &Arc<AppState>, req: Request) {
         methods::agent::SEND => agent_api::send(peer, state, &req).await,
         // P3 epic：技能目录只读查询。
         methods::skill::LIST => crate::skill_api::list(peer, state, &req).await,
+        methods::skill::GET => crate::skill_api::get(peer, state, &req).await,
         // P4-01：长期目标 CRUD。
         methods::goal::CREATE => crate::goal_api::create(peer, state, &req).await,
         methods::goal::LIST => crate::goal_api::list(peer, state, &req).await,

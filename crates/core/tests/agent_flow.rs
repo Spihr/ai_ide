@@ -916,6 +916,10 @@ fn skill_list_and_start_inject_workspace_skill() {
         .iter()
         .any(|skill| skill["description"] == json!("审查清单")));
 
+    let detail = core.ok("skill.get", json!({ "skill_id": "review" }));
+    assert_eq!(detail["source"], json!("workspace"));
+    assert_eq!(detail["body"], json!("先看错误处理"));
+
     let started = core.ok(
         "agent.start",
         json!({
