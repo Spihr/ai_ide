@@ -1582,6 +1582,9 @@ pub struct AgentArtifact {
     /// 工作区相对路径（若有）。
     #[serde(default)]
     pub path: Option<String>,
+    /// 文档类产物的正文（document 用；其余为空）。
+    #[serde(default)]
+    pub content: Option<String>,
 }
 
 /// 计划项状态（P2 的计划模式用）。

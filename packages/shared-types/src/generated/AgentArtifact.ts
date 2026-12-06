@@ -19,4 +19,8 @@ title: string,
 /**
  * 工作区相对路径（若有）。
  */
-path: string | null, };
+path: string | null, 
+/**
+ * 文档类产物的正文（document 用；其余为空）。
+ */
+content: string | null, };

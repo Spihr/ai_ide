@@ -61,6 +61,7 @@ export function AgentPanel(): React.JSX.Element {
   const [mergeHint, setMergeHint] = useState<string | null>(null)
   const [mergeConflicts, setMergeConflicts] = useState<string[]>([])
   const [worktreeDiff, setWorktreeDiff] = useState<string | null>(null)
+  const [documentContent, setDocumentContent] = useState<string | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -272,6 +273,12 @@ export function AgentPanel(): React.JSX.Element {
         </div>
       ) : null}
 
+      {documentContent !== null ? (
+        <pre className="ai-note" data-testid="agent-document-content" style={{ whiteSpace: 'pre-wrap' }}>
+          {documentContent}
+        </pre>
+      ) : null}
+
       {worktreeDiff !== null ? (
         <pre className="ai-note" data-testid="agent-worktree-diff" style={{ whiteSpace: 'pre-wrap' }}>
           {worktreeDiff}
@@ -327,6 +334,16 @@ export function AgentPanel(): React.JSX.Element {
                       }}
                     >
                       恢复
+                    </button>
+                  ) : null}
+                  {artifact.kind === 'document' ? (
+                    <button
+                      className="ai-button ai-button--tiny"
+                      type="button"
+                      data-testid="agent-view-document"
+                      onClick={() => setDocumentContent(artifact.content ?? '（无正文）')}
+                    >
+                      查看文档
                     </button>
                   ) : null}
                   {artifact.kind === 'worktree' ? (

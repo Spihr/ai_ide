@@ -1376,6 +1376,50 @@ fn goal_cost_budget_stops_continuation() {
     let _ = std::fs::remove_dir_all(&workspace);
 }
 
+/// P5-01：`present` 工具把文档写进运行产物。
+#[test]
+fn present_tool_creates_document_artifact() {
+    let data = TempDataDir::new("agent-present");
+    let workspace = unique_temp_dir("ai-ide-agent-present", "ws");
+    std::fs::write(workspace.join("README.md"), "hello\n").expect("README");
+    let upstream = MockProvider::start_with(
+        "present",
+        json!({ "title": "调研报告", "content": "# 结论\n可以做。" }),
+    );
+    let mut core = Core::spawn(&data.root);
+    let provider_id = setup_provider_at(&mut core, &upstream.base_url, "present 上游");
+    core.ok(
+        "workspace.open",
+        json!({ "path": workspace.display().to_string() }),
+    );
+    let started = core.ok(
+        "agent.start",
+        json!({
+            "session_id": null,
+            "model_ref": { "provider_id": provider_id, "model_id": MODEL },
+            "goal": "写一份报告",
+            "mode": "agent",
+            "context_refs": [],
+            "max_steps": 2,
+        }),
+    );
+    let run_id = started["run_id"].as_str().expect("run_id").to_string();
+    let finished = wait_finished_for(&mut core, &run_id);
+    assert_eq!(finished["status"], json!("completed"));
+
+    let got = core.ok("agent.get", json!({ "run_id": run_id }));
+    let document = got["run"]["artifacts"]
+        .as_array()
+        .expect("artifacts")
+        .iter()
+        .find(|item| item["kind"] == json!("document"))
+        .expect("document artifact");
+    assert_eq!(document["title"], json!("调研报告"));
+    assert_eq!(document["content"], json!("# 结论\n可以做。"));
+
+    let _ = std::fs::remove_dir_all(&workspace);
+}
+
 #[test]
 fn lead_model_spawns_two_children_and_waits() {
     let data = TempDataDir::new("agent-orchestration");

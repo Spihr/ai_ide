@@ -37,7 +37,7 @@ use std::time::Duration;
 use ai_ide_agent::{
     orchestrator::ChildRun, AgentError, AgentLoop, AgentProfile, ApprovalReply, ApprovalRequest,
     Decider, Hooks, ModelTurn, PermissionGate, PermissionMode, RunLimits, RunOutcome, StopReason,
-    TokenUsage, ToolContext, ToolRegistry, TurnReply, TurnRequest,
+    TokenUsage, Tool, ToolContext, ToolOutcome, ToolRegistry, TurnReply, TurnRequest,
 };
 use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
@@ -1894,6 +1894,7 @@ async fn drive_run(
                 kind: "worktree".to_string(),
                 title: format!("隔离分支 {branch}"),
                 path: None,
+                content: None,
             });
         }
     }
@@ -2045,6 +2046,74 @@ async fn single_turn(
 }
 
 /// `agent` / `inline` 模式：跑完整闭环（模型 → 工具 → 模型）。
+/// P5-01 的 `present` 工具：把一段 Markdown/文本发布成本次运行的 `document` 产物。
+struct PresentTool {
+    artifacts: Arc<Mutex<Vec<AgentArtifact>>>,
+}
+
+impl Tool for PresentTool {
+    fn name(&self) -> &str {
+        "present"
+    }
+
+    fn description(&self) -> &str {
+        "把要交付给用户的文档/报告发布成运行产物卡片。title 是标题，content 是正文（Markdown/纯文本）。"
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string", "description": "产物标题" },
+                "content": { "type": "string", "description": "产物正文（Markdown/纯文本）" }
+            },
+            "required": ["title", "content"],
+            "additionalProperties": false
+        })
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    fn call(
+        &self,
+        _ctx: &ToolContext<'_>,
+        args: &serde_json::Value,
+    ) -> Result<ToolOutcome, AgentError> {
+        let title = args
+            .get("title")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| AgentError::BadArgs {
+                tool: self.name().to_string(),
+                reason: "title 不能为空".to_string(),
+            })?;
+        let content = args
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| AgentError::BadArgs {
+                tool: self.name().to_string(),
+                reason: "content 不能为空".to_string(),
+            })?;
+        let artifact = AgentArtifact {
+            id: Uuid::new_v4().to_string(),
+            kind: "document".to_string(),
+            title: title.to_string(),
+            path: None,
+            content: Some(content.to_string()),
+        };
+        if let Ok(mut artifacts) = self.artifacts.lock() {
+            artifacts.push(artifact);
+        }
+        Ok(ToolOutcome::new(format!(
+            "已发布产物「{title}」（{} 字符）",
+            content.chars().count()
+        )))
+    }
+}
+
 async fn run_loop(
     model: &ProviderTurn,
     ctx: &RunCtx,
@@ -2054,7 +2123,10 @@ async fn run_loop(
     // 核心八工具 + 当前已连接的 MCP 工具 + 已装载插件的工具。注入点放在这里而不是
     // 启动时一次性建表：连接与装载状态都是会变的，注册表若做成全局单例，新连上的
     // Server / 刚装载的插件就得等下次重启才生效。
-    let registry = crate::mcp_tools::inject(ToolRegistry::core(), ctx.mcp.as_ref());
+    let registry = ToolRegistry::core().with_tool(Box::new(PresentTool {
+        artifacts: Arc::clone(&ctx.artifacts),
+    }));
+    let registry = crate::mcp_tools::inject(registry, ctx.mcp.as_ref());
     let registry = crate::plugin_tools::inject(registry, Some(&ctx.plugins));
     // P1-02/03：按预设裁剪**注入之后**的完整注册表，MCP / 插件工具名也能被通配
     // 规则命中；被裁工具进 4106 通道，模型不会反复猜一个它根本没有的名字。
@@ -2091,6 +2163,7 @@ async fn run_loop(
         }
     }
     let mut read_tools = crate::plugin_tools::read_tool_names(&ctx.plugins);
+    read_tools.push("present".to_string());
     if let Some(mcp) = &ctx.mcp {
         read_tools.extend(crate::mcp_tools::read_tool_names(mcp));
     }
@@ -2203,6 +2276,7 @@ async fn run_loop(
                         short_run_id(&ctx.run_id)
                     ),
                     path: None,
+                    content: None,
                 });
             }
             if let Some(store) = &ctx.store {
