@@ -42,12 +42,12 @@ use ai_ide_agent::{
 use ai_ide_llm::{CancelToken, ChatRequest, LlmError, Provider, StreamEvent};
 use ai_ide_plugin::host::Host;
 use ai_ide_protocol::dto::{
-    AgentApprovalRequiredEvent, AgentDecideParams, AgentDecideResult, AgentFinishedEvent,
-    AgentGetParams, AgentGetResult, AgentListParams, AgentListResult, AgentMessageEvent, AgentMode,
-    AgentPermissionOverride, AgentRunStatus, AgentRunView, AgentSendParams, AgentSendResult,
-    AgentStartParams, AgentStartResult, AgentStartedEvent, AgentStopParams, AgentStopResult,
-    ApprovalDecision, ApprovalRisk, ChatContext, ChatMessage, ChatParams, ChatRole, ChatToolCall,
-    ModelRef, ToolChoice,
+    AgentApprovalRequiredEvent, AgentArtifact, AgentDecideParams, AgentDecideResult,
+    AgentFinishedEvent, AgentGetParams, AgentGetResult, AgentListParams, AgentListResult,
+    AgentMessageEvent, AgentMode, AgentPermissionOverride, AgentRunStatus, AgentRunView,
+    AgentSendParams, AgentSendResult, AgentStartParams, AgentStartResult, AgentStartedEvent,
+    AgentStopParams, AgentStopResult, ApprovalDecision, ApprovalRisk, ChatContext, ChatMessage,
+    ChatParams, ChatRole, ChatToolCall, ModelRef, ToolChoice,
 };
 use ai_ide_protocol::{methods, ErrorCode, ErrorObject, Request};
 use ai_ide_store::{
@@ -1873,6 +1873,19 @@ async fn drive_run(
         .lock()
         .unwrap_or_else(|err| err.into_inner())
         .clone();
+    let artifacts = ctx
+        .worktree
+        .as_ref()
+        .map(|_| {
+            let branch = format!("aiide/run-{}", short_run_id(&ctx.run_id));
+            vec![AgentArtifact {
+                id: branch.clone(),
+                kind: "worktree".to_string(),
+                title: format!("隔离分支 {branch}"),
+                path: None,
+            }]
+        })
+        .unwrap_or_default();
     let usage_json = usage.as_ref().map(|value| {
         serde_json::json!({
             "input_tokens": value.input_tokens,
@@ -1889,7 +1902,7 @@ async fn drive_run(
                 summary.as_deref(),
                 steps,
                 usage_json.as_ref(),
-                &[],
+                &artifacts,
                 None,
             )
             .await

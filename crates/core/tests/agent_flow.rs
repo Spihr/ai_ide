@@ -1279,6 +1279,12 @@ fn worktree_isolation_keeps_original_clean() {
         .expect("git show");
     assert!(String::from_utf8_lossy(&shown.stdout).contains("worktree changed"));
 
+    let got = core.ok("agent.get", json!({ "run_id": run_id }));
+    let artifacts = got["run"]["artifacts"].as_array().expect("artifacts");
+    assert!(artifacts
+        .iter()
+        .any(|item| item["kind"] == json!("worktree")));
+
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

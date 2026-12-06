@@ -13,7 +13,9 @@
 | 回退 | 创建失败（非 git 仓库 / git 不可用）只 warn，回落原工作区，不阻断运行 |
 | 提交 | 运行结束（成功/失败/取消）对 worktree `commit_all("aiide run <id>")`，提交到 `aiide/run-*` 分支 |
 | 原工作区 | 完全不动；测试断言 `README.md` 仍是 `original` |
-| 测试 | `worktree_isolation_keeps_original_clean`：git repo + write 工具 + `worktree:true`，断言原文件不变、分支存在、分支内容为 worktree 改动 |
+| artifact | 运行结束写 `AgentArtifact { kind:"worktree", id/title: aiide/run-* }`，运行卡片显示隔离分支 |
+| UI | Agent 面板「隔离运行」勾选，透传 `worktree` |
+| 测试 | `worktree_isolation_keeps_original_clean`：git repo + write 工具 + `worktree:true`，断言原文件不变、分支存在、分支内容为 worktree 改动、`agent.get` 回 worktree artifact |
 
 ## 2. 验证
 
@@ -27,8 +29,8 @@
 ## 3. 边界
 
 - **没有合并**：分支 `aiide/run-*` 留给用户合并/审查；没有 merge 入口与冲突处理。
-- **没有 artifact**：分支名没有写进 `AgentArtifact`，团队视图看不到。
-- **没有 UI 开关**：只能协议传 `worktree:true`；前端 `StartRunInput.worktree` 已透传但面板无勾选。
+- **artifact 只有分支名**：没有 diff 文件清单，也没有点击合并动作。
+- **没有 UI 开关**：Agent 面板已有「隔离运行」勾选；目标/定时任务没有。
 - **自动续跑不继承**：`worktree` 在 goal 续跑参数里是 false；每轮不会自动再建 worktree。
 - **临时目录不清理**：`%TEMP%/ai-ide-worktrees` 会累积；没有过期回收。
 - 只在 git 仓库有效；非 git 仓库自动回落。

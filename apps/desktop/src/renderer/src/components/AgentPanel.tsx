@@ -55,6 +55,7 @@ export function AgentPanel(): React.JSX.Element {
   const [maxSteps, setMaxSteps] = useState('')
   const [skills, setSkills] = useState<SkillInfo[]>([])
   const [skillId, setSkillId] = useState('')
+  const [worktree, setWorktree] = useState(false)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -124,7 +125,8 @@ export function AgentPanel(): React.JSX.Element {
       mode,
       maxSteps: limit,
       profileId: command.profileId,
-      skillId: skillForRun || null
+      skillId: skillForRun || null,
+      worktree
     }).then((ok) => {
       // 只在这一条真的发出去了之后才清空目标：失败时把用户写的东西留着，
       // 否则他要凭记忆重打一遍。
@@ -201,6 +203,15 @@ export function AgentPanel(): React.JSX.Element {
         >
           刷新
         </button>
+        <label className="ai-note" title="在独立 git worktree 中运行，结束后提交到 aiide/run-* 分支">
+          <input
+            type="checkbox"
+            data-testid="agent-worktree"
+            checked={worktree}
+            onChange={(event) => setWorktree(event.target.checked)}
+          />{' '}
+          隔离运行
+        </label>
         <button
           className="ai-button ai-button--primary"
           type="button"
@@ -249,6 +260,13 @@ export function AgentPanel(): React.JSX.Element {
                   {formatTokenUsage(run.usage)}
                 </span>
               ) : null}
+              {run.artifacts
+                ?.filter((artifact) => artifact.kind === 'worktree')
+                .map((artifact) => (
+                  <span className="ai-note" key={artifact.id} data-testid="agent-run-worktree">
+                    {artifact.title}
+                  </span>
+                ))}
               <span className="agent-run__status" data-testid="agent-run-status">
                 {run.status === 'running'
                   ? run.stopping
