@@ -23,6 +23,7 @@ import { agentApi } from '../agent-api'
 import { formatTokenUsage } from '../agent-usage'
 import { restoreCheckpoint } from '../checkpoint-store'
 import { gitApi } from '../git-api'
+import { MarkdownView } from '../markdown'
 import { runApprovals, startRun, stopRun, useAgent } from '../agent-store'
 import { useSessions } from '../session-store'
 import { AgentTeamPanel } from './AgentTeamPanel'
@@ -62,6 +63,7 @@ export function AgentPanel(): React.JSX.Element {
   const [mergeConflicts, setMergeConflicts] = useState<string[]>([])
   const [worktreeDiff, setWorktreeDiff] = useState<string | null>(null)
   const [documentContent, setDocumentContent] = useState<string | null>(null)
+  const [documentTitle, setDocumentTitle] = useState('文档')
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -274,9 +276,20 @@ export function AgentPanel(): React.JSX.Element {
       ) : null}
 
       {documentContent !== null ? (
-        <pre className="ai-note" data-testid="agent-document-content" style={{ whiteSpace: 'pre-wrap' }}>
-          {documentContent}
-        </pre>
+        <section className="ai-document" data-testid="agent-document-detail">
+          <div className="ai-row">
+            <strong>{documentTitle}</strong>
+            <button
+              className="ai-button ai-button--tiny"
+              type="button"
+              data-testid="agent-document-close"
+              onClick={() => setDocumentContent(null)}
+            >
+              关闭
+            </button>
+          </div>
+          <MarkdownView source={documentContent} />
+        </section>
       ) : null}
 
       {worktreeDiff !== null ? (
@@ -341,7 +354,10 @@ export function AgentPanel(): React.JSX.Element {
                       className="ai-button ai-button--tiny"
                       type="button"
                       data-testid="agent-view-document"
-                      onClick={() => setDocumentContent(artifact.content ?? '（无正文）')}
+                      onClick={() => {
+                        setDocumentTitle(artifact.title)
+                        setDocumentContent(artifact.content ?? '（无正文）')
+                      }}
                     >
                       查看文档
                     </button>

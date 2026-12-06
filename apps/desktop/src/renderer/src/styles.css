@@ -2647,3 +2647,42 @@ button {
   border-left: 3px solid var(--muted, #8b94a3);
   background: var(--panel-2);
 }
+
+.ai-document {
+  border: 1px solid var(--border, #30363d);
+  border-radius: 6px;
+  padding: 10px;
+  margin: 8px 0;
+  background: var(--panel-2);
+}
+
+.ai-markdown h1,
+.ai-markdown h2,
+.ai-markdown h3,
+.ai-markdown h4,
+.ai-markdown h5,
+.ai-markdown h6 {
+  margin: 8px 0 4px;
+  line-height: 1.3;
+}
+
+.ai-markdown p,
+.ai-markdown ul,
+.ai-markdown ol,
+.ai-markdown blockquote {
+  margin: 4px 0;
+}
+
+.ai-markdown blockquote {
+  border-left: 3px solid var(--muted, #8b94a3);
+  padding-left: 8px;
+  color: var(--muted, #8b94a3);
+}
+
+.ai-markdown pre {
+  overflow-x: auto;
+  padding: 8px;
+  border-radius: 4px;
+  background: var(--panel, #161b22);
+}
+
