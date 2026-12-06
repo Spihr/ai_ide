@@ -4917,6 +4917,17 @@ pub struct MergeAbortResult {
     pub aborted: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct GitDiffBranchParams {
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+    pub branch: String,
+    #[serde(default)]
+    #[ts(type = "number | null")]
+    pub context_lines: Option<u32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

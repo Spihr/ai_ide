@@ -350,6 +350,18 @@ export const gitApi = {
       message: input.message ?? null
     }) as Promise<MergeBranchResult>,
 
+  /** 分支相对当前 HEAD 的 diff（worktree 预览）。 */
+  diffBranch: (input: {
+    workspaceId: string | null
+    branch: string
+    contextLines?: number
+  }): Promise<GitDiffResult> =>
+    window.aiide.request(Methods.git.diffBranch, {
+      ...withWorkspace(input.workspaceId),
+      branch: input.branch,
+      context_lines: input.contextLines ?? 3
+    }) as Promise<GitDiffResult>,
+
   /** 中止进行中的合并。 */
   abortMerge: (workspaceId: string | null): Promise<MergeAbortResult> =>
     window.aiide.request(

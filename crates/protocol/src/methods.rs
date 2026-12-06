@@ -223,6 +223,8 @@ pub mod git {
     pub const MERGE_BRANCH: &str = "git.merge_branch";
     /// 中止进行中的合并。
     pub const MERGE_ABORT: &str = "git.merge_abort";
+    /// 分支相对当前 HEAD 的 diff（P5-01 worktree 预览）。
+    pub const DIFF_BRANCH: &str = "git.diff_branch";
     /// 拉取远端引用（不改工作区）。
     pub const FETCH: &str = "git.fetch";
     /// 快进式拉取（非快进拒绝并报 7007）。
@@ -527,6 +529,7 @@ pub const IMPLEMENTED: &[&str] = &[
     git::CHECKOUT,
     git::MERGE_BRANCH,
     git::MERGE_ABORT,
+    git::DIFF_BRANCH,
     git::FETCH,
     git::PULL,
     git::PUSH,
@@ -605,7 +608,7 @@ mod tests {
         // MCP 配置读写三条（config_get / config_upsert / config_remove）后 94 → 97。
         // 这个数与 `core.hello` 回报的能力数、以及 `crates/core/tests/lsp_flow.rs`
         // 的断言必须一致。
-        assert_eq!(IMPLEMENTED.len(), 111);
+        assert_eq!(IMPLEMENTED.len(), 112);
         assert!(IMPLEMENTED.contains(&"core.ping"));
         assert!(IMPLEMENTED.contains(&"$/cancelRequest"));
         assert!(IMPLEMENTED.contains(&"workspace.read_file"));
@@ -772,13 +775,13 @@ mod tests {
         // 读写的三条后 97，M9 P0 加 `agent.list` 后 98，P1-06 加 `agent.get/send` 后 100。
         assert_eq!(
             IMPLEMENTED.len(),
-            111,
-            "git.merge_abort 后应为 111 个已接线方法"
+            112,
+            "git.diff_branch 后应为 112 个已接线方法"
         );
         assert_eq!(DECLARED_NOT_IMPLEMENTED.len(), 0);
         assert_eq!(
-            total, 111,
-            "应恰好覆盖协议里定义的全部 111 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个、agent.list 与 agent.get/send、skill.list、goal.create/list/update、background.stats、schedule.create/list/update/delete、git.merge_branch、git.merge_abort）"
+            total, 112,
+            "应恰好覆盖协议里定义的全部 112 个请求方法（含 LSP 五个、plugin.load_many、Git 深化九个、单 hunk 暂存两个、冲突解决两个、消息检索一个、MCP 配置读写三个、agent.list 与 agent.get/send、skill.list、goal.create/list/update、background.stats、schedule.create/list/update/delete、git.merge_branch、git.merge_abort、git.diff_branch）"
         );
     }
 
@@ -812,7 +815,7 @@ mod tests {
             .iter()
             .filter(|name| name.starts_with("git."))
             .count();
-        assert_eq!(git_methods, 20, "git 域应恰好 20 个已接线方法");
+        assert_eq!(git_methods, 21, "git 域应恰好 21 个已接线方法");
         // 危险动作必须留在协议里可寻址，但**不能**出现在待接线表里——
         // 「声明了却没实现」比「没声明」更糟：Main 会调它。
         for name in [git::PUSH, git::STASH_DROP] {

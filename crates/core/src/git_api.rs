@@ -68,12 +68,12 @@ use ai_ide_git::{
 use ai_ide_protocol::dto::{
     GitBranch, GitBranchesParams, GitBranchesResult, GitCheckoutParams, GitCheckoutResult,
     GitCommitParams, GitCommitResult, GitConflictBlock, GitConflictReadParams,
-    GitConflictReadResult, GitConflictResolveParams, GitConflictResolveResult, GitDiffParams,
-    GitDiffResult, GitFetchParams, GitFetchResult, GitPullParams, GitPullResult, GitPushParams,
-    GitPushResult, GitStageHunkParams, GitStageHunkResult, GitStageParams, GitStageResult,
-    GitStashApplyParams, GitStashApplyResult, GitStashDropParams, GitStashDropResult,
-    GitStashListParams, GitStashListResult, GitStashParams, GitStashResult, GitStatusParams,
-    GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult, MergeAbortParams,
+    GitConflictReadResult, GitConflictResolveParams, GitConflictResolveResult, GitDiffBranchParams,
+    GitDiffParams, GitDiffResult, GitFetchParams, GitFetchResult, GitPullParams, GitPullResult,
+    GitPushParams, GitPushResult, GitStageHunkParams, GitStageHunkResult, GitStageParams,
+    GitStageResult, GitStashApplyParams, GitStashApplyResult, GitStashDropParams,
+    GitStashDropResult, GitStashListParams, GitStashListResult, GitStashParams, GitStashResult,
+    GitStatusParams, GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult, MergeAbortParams,
     MergeAbortResult, MergeBranchParams, MergeBranchResult,
 };
 use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
@@ -672,6 +672,35 @@ pub async fn merge_branch(peer: &Peer, state: &AppState, req: &Request) {
                     merged: outcome.merged,
                     conflicts: outcome.conflicts,
                     cleaned,
+                },
+            )
+            .await
+        }
+        Err(err) => peer.respond_error(&req.id, &err).await,
+    }
+}
+
+pub async fn diff_branch(peer: &Peer, state: &AppState, req: &Request) {
+    let params: GitDiffBranchParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    let branch = params.branch;
+    let context_lines = params.context_lines;
+    match run(state, params.workspace_id.as_deref(), move |repo| {
+        repo.diff_branch(&branch, context_lines)
+    })
+    .await
+    {
+        Ok((_, diff)) => {
+            peer.respond(
+                &req.id,
+                &GitDiffResult {
+                    path: diff.path,
+                    staged: diff.staged,
+                    diff: diff.diff,
+                    bytes: diff.bytes,
+                    truncated: diff.truncated,
                 },
             )
             .await

@@ -60,6 +60,7 @@ export function AgentPanel(): React.JSX.Element {
   const [worktree, setWorktree] = useState(false)
   const [mergeHint, setMergeHint] = useState<string | null>(null)
   const [mergeConflicts, setMergeConflicts] = useState<string[]>([])
+  const [worktreeDiff, setWorktreeDiff] = useState<string | null>(null)
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -271,6 +272,12 @@ export function AgentPanel(): React.JSX.Element {
         </div>
       ) : null}
 
+      {worktreeDiff !== null ? (
+        <pre className="ai-note" data-testid="agent-worktree-diff" style={{ whiteSpace: 'pre-wrap' }}>
+          {worktreeDiff}
+        </pre>
+      ) : null}
+
       {mergeHint !== null ? (
         <div className="ai-note" data-testid="agent-merge-hint">
           {mergeHint}
@@ -323,7 +330,25 @@ export function AgentPanel(): React.JSX.Element {
                     </button>
                   ) : null}
                   {artifact.kind === 'worktree' ? (
-                    <button
+                    <>
+                      <button
+                        className="ai-button ai-button--tiny"
+                        type="button"
+                        data-testid="agent-diff-worktree"
+                        onClick={() => {
+                          void gitApi
+                            .diffBranch({ workspaceId: null, branch: artifact.id })
+                            .then((result) => {
+                              setWorktreeDiff(
+                                result.diff.length === 0 ? '（分支没有差异）' : result.diff
+                              )
+                            })
+                            .catch((error: unknown) => setMergeHint(`读取 diff 失败：${String(error)}`))
+                        }}
+                      >
+                        查看 diff
+                      </button>
+                      <button
                       className="ai-button ai-button--tiny"
                       type="button"
                       data-testid="agent-merge-worktree"
@@ -349,6 +374,7 @@ export function AgentPanel(): React.JSX.Element {
                     >
                       合并
                     </button>
+                    </>
                   ) : null}
                 </span>
               ))}

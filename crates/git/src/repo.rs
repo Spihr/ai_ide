@@ -1362,6 +1362,45 @@ impl GitRepo {
         })
     }
 
+    /// 分支相对当前 HEAD 的合并基线 diff（P5-01 worktree 预览）。
+    pub fn diff_branch(
+        &self,
+        branch: &str,
+        context_lines: Option<u32>,
+    ) -> Result<GitDiff, GitError> {
+        if branch.trim().is_empty() {
+            return Err(GitError::Invalid("分支名不能为空".into()));
+        }
+        let context = context_lines.unwrap_or(3).min(100);
+        let unified = format!("--unified={context}");
+        let range = format!("HEAD...{branch}");
+        let output = self.runner().execute(
+            &[],
+            &["diff", "--no-color", "--no-ext-diff", &unified, &range],
+            None,
+        )?;
+        if !output.success {
+            return Err(GitError::Command {
+                args: format!("diff HEAD...{branch}"),
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                code: output.code,
+            });
+        }
+        let mut diff = String::from_utf8_lossy(&output.stdout).to_string();
+        let bytes = diff.len() as u64;
+        let truncated = diff.len() > crate::DIFF_LIMIT_BYTES;
+        if truncated {
+            diff.truncate(crate::DIFF_LIMIT_BYTES);
+        }
+        Ok(GitDiff {
+            path: None,
+            staged: false,
+            diff,
+            bytes,
+            truncated,
+        })
+    }
+
     /// 中止进行中的合并（`git merge --abort`）。
     pub fn merge_abort(&self) -> Result<(), GitError> {
         self.runner()
@@ -1814,6 +1853,10 @@ mod tests {
         let worktree = GitRepo::open(&wt).expect("打开 worktree");
         fs::write(wt.join("b.txt"), "two\n").expect("写 worktree");
         worktree.commit_all("aiide run").expect("提交");
+        let preview = repo
+            .diff_branch("aiide/run-merge", None)
+            .expect("预览分支 diff");
+        assert!(preview.diff.contains("+two"), "{}", preview.diff);
         let outcome = repo
             .merge_branch("aiide/run-merge", "merge aiide run")
             .expect("合并");

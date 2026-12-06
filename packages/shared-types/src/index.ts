@@ -35,6 +35,7 @@ export type { MergeBranchParams } from "./generated/MergeBranchParams";
 export type { MergeBranchResult } from "./generated/MergeBranchResult";
 export type { MergeAbortParams } from "./generated/MergeAbortParams";
 export type { MergeAbortResult } from "./generated/MergeAbortResult";
+export type { GitDiffBranchParams } from "./generated/GitDiffBranchParams";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -610,6 +611,7 @@ export const Methods = {
     checkout: "git.checkout",
     mergeBranch: "git.merge_branch",
     mergeAbort: "git.merge_abort",
+    diffBranch: "git.diff_branch",
     fetch: "git.fetch",
     pull: "git.pull",
     push: "git.push",
