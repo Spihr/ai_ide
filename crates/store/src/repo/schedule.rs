@@ -100,7 +100,7 @@ impl Store {
              interval_seconds = COALESCE(?2, interval_seconds), \
              enabled = COALESCE(?3, enabled), \
              next_run_at = COALESCE(?4, next_run_at), \
-             updated_at = ?5 \
+             updated_at = ?5, lease_owner = NULL, lease_until = NULL \
              WHERE id = ?6",
         )
         .bind(patch.title.as_deref())
@@ -126,11 +126,44 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
+    /// 抢占到期任务：用租约避免多个内核重复触发。
+    ///
+    /// 候选只取「启用且到点」，真正生效靠逐条条件更新；租约过期的任务可以被
+    /// 下一个实例接手，进程崩溃后不会永久卡住。
+    pub async fn claim_due_schedules(
+        &self,
+        owner: &str,
+        now: i64,
+        lease_ms: i64,
+        limit: i64,
+    ) -> Result<Vec<Schedule>> {
+        let candidates = self.due_schedules(now, limit).await?;
+        let mut claimed = Vec::new();
+        for schedule in candidates {
+            let result = sqlx::query(
+                "UPDATE schedule SET lease_owner = ?1, lease_until = ?2, updated_at = ?3 \
+                 WHERE id = ?4 AND enabled = 1 AND next_run_at <= ?3 \
+                 AND (lease_owner IS NULL OR lease_until IS NULL OR lease_until < ?3)",
+            )
+            .bind(owner)
+            .bind(now + lease_ms)
+            .bind(now)
+            .bind(&schedule.id)
+            .execute(&self.pool)
+            .await?;
+            if result.rows_affected() > 0 {
+                claimed.push(schedule);
+            }
+        }
+        Ok(claimed)
+    }
+
     /// 触发后推进下一次；`interval_seconds` 取当前值，避免长间隔漂移。
     pub async fn mark_schedule_ran(&self, id: &str, now: i64) -> Result<Option<Schedule>> {
         sqlx::query(
             "UPDATE schedule SET last_run_at = ?1, \
-             next_run_at = ?1 + interval_seconds * 1000, updated_at = ?1 WHERE id = ?2",
+             next_run_at = ?1 + interval_seconds * 1000, updated_at = ?1, \
+             lease_owner = NULL, lease_until = NULL WHERE id = ?2",
         )
         .bind(now)
         .bind(id)
@@ -141,5 +174,65 @@ impl Store {
             .fetch_optional(&self.pool)
             .await?;
         Ok(row.map(ScheduleRow::into_schedule))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::NewGoal;
+
+    #[tokio::test]
+    async fn claim_is_exclusive_until_lease_expires() {
+        let store = Store::open_in_memory().await.expect("内存库");
+        let goal = store
+            .create_goal(NewGoal {
+                title: "定时".into(),
+                objective: "跑".into(),
+                session_id: None,
+                workspace_path: None,
+                max_rounds: 3,
+                max_steps: 0,
+                token_budget: 0,
+            })
+            .await
+            .expect("目标");
+        let now = crate::model::now_millis();
+        let schedule = store
+            .create_schedule(NewSchedule {
+                goal_id: goal.id,
+                title: "每 5 分钟".into(),
+                interval_seconds: 300,
+                next_run_at: now - 1000,
+            })
+            .await
+            .expect("定时任务");
+
+        let first = store
+            .claim_due_schedules("owner-a", now, 60_000, 10)
+            .await
+            .expect("第一次抢占");
+        assert_eq!(first.len(), 1);
+        let second = store
+            .claim_due_schedules("owner-b", now, 60_000, 10)
+            .await
+            .expect("租约内第二次");
+        assert!(second.is_empty(), "租约内不应被另一个实例抢到");
+
+        let after = store
+            .claim_due_schedules("owner-b", now + 61_000, 60_000, 10)
+            .await
+            .expect("租约过期后");
+        assert_eq!(after.len(), 1);
+
+        store
+            .mark_schedule_ran(&schedule.id, now + 61_000)
+            .await
+            .expect("推进");
+        let next = store
+            .claim_due_schedules("owner-c", now + 61_000, 60_000, 10)
+            .await
+            .expect("推进后");
+        assert!(next.is_empty(), "推进 next_run_at 后不应立刻再触发");
     }
 }

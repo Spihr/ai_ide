@@ -13,17 +13,21 @@ use crate::state::AppState;
 const TICK: Duration = Duration::from_secs(15);
 
 pub async fn run(peer: Arc<Peer>, state: Arc<AppState>) {
+    let owner = format!("core-{}", uuid::Uuid::new_v4());
     loop {
-        tick(&peer, &state).await;
+        tick(&peer, &state, &owner).await;
         tokio::time::sleep(TICK).await;
     }
 }
 
-async fn tick(peer: &Arc<Peer>, state: &Arc<AppState>) {
+async fn tick(peer: &Arc<Peer>, state: &Arc<AppState>, owner: &str) {
     let Some(store) = state.store() else {
         return;
     };
-    let Ok(due) = store.due_schedules(now_millis(), 50).await else {
+    let Ok(due) = store
+        .claim_due_schedules(owner, now_millis(), 60_000, 50)
+        .await
+    else {
         return;
     };
     for schedule in due {
