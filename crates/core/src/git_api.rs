@@ -73,8 +73,8 @@ use ai_ide_protocol::dto::{
     GitPushResult, GitStageHunkParams, GitStageHunkResult, GitStageParams, GitStageResult,
     GitStashApplyParams, GitStashApplyResult, GitStashDropParams, GitStashDropResult,
     GitStashListParams, GitStashListResult, GitStashParams, GitStashResult, GitStatusParams,
-    GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult, MergeBranchParams,
-    MergeBranchResult,
+    GitStatusResult, GitUnstageHunkParams, GitUnstageHunkResult, MergeAbortParams,
+    MergeAbortResult, MergeBranchParams, MergeBranchResult,
 };
 use ai_ide_protocol::{ErrorCode, ErrorObject, Request};
 use std::sync::Arc;
@@ -641,24 +641,59 @@ pub async fn merge_branch(peer: &Peer, state: &AppState, req: &Request) {
         Err(err) => return peer.respond_error(&req.id, &err).await,
     };
     let branch = params.branch;
+    let branch_for_cleanup = branch.clone();
     let message = params
         .message
         .filter(|value| !value.trim().is_empty())
         .unwrap_or_else(|| format!("merge {branch}"));
     match run(state, params.workspace_id.as_deref(), move |repo| {
-        repo.merge_branch(&branch, &message)
+        let outcome = repo.merge_branch(&branch, &message)?;
+        let mut cleaned = false;
+        if outcome.merged {
+            if let Ok(Some(path)) = repo.worktree_path_for_branch(&branch_for_cleanup) {
+                if repo.worktree_remove(&path).is_ok() {
+                    cleaned = true;
+                }
+            }
+            if cleaned && repo.branch_delete(&branch_for_cleanup, false).is_ok() {
+                // 分支删除成功，worktree 也已清理。
+            } else {
+                cleaned = false;
+            }
+        }
+        Ok((outcome, cleaned))
     })
     .await
     {
-        Ok((_, outcome)) => {
+        Ok((_, (outcome, cleaned))) => {
             peer.respond(
                 &req.id,
                 &MergeBranchResult {
                     merged: outcome.merged,
                     conflicts: outcome.conflicts,
+                    cleaned,
                 },
             )
             .await
+        }
+        Err(err) => peer.respond_error(&req.id, &err).await,
+    }
+}
+
+pub async fn merge_abort(peer: &Peer, state: &AppState, req: &Request) {
+    let params: MergeAbortParams = match parse_params(req.params.as_ref()) {
+        Ok(params) => params,
+        Err(err) => return peer.respond_error(&req.id, &err).await,
+    };
+    match run(state, params.workspace_id.as_deref(), |repo| {
+        repo.merge_abort()?;
+        Ok(())
+    })
+    .await
+    {
+        Ok(_) => {
+            peer.respond(&req.id, &MergeAbortResult { aborted: true })
+                .await
         }
         Err(err) => peer.respond_error(&req.id, &err).await,
     }

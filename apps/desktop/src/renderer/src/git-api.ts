@@ -36,6 +36,7 @@ import {
   type GitStashListResult,
   type GitStashResult,
   type GitStatusResult,
+  type MergeAbortResult,
   type MergeBranchResult,
   type GitUnstageHunkResult
 } from '@ai-ide/shared-types'
@@ -348,6 +349,13 @@ export const gitApi = {
       branch: input.branch,
       message: input.message ?? null
     }) as Promise<MergeBranchResult>,
+
+  /** 中止进行中的合并。 */
+  abortMerge: (workspaceId: string | null): Promise<MergeAbortResult> =>
+    window.aiide.request(
+      Methods.git.mergeAbort,
+      withWorkspace(workspaceId)
+    ) as Promise<MergeAbortResult>,
 
   diff: (input: {
     workspaceId: string | null

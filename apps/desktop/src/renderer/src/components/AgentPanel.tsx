@@ -58,6 +58,7 @@ export function AgentPanel(): React.JSX.Element {
   const [skillId, setSkillId] = useState('')
   const [worktree, setWorktree] = useState(false)
   const [mergeHint, setMergeHint] = useState<string | null>(null)
+  const [mergeConflicts, setMergeConflicts] = useState<string[]>([])
   const [commandError, setCommandError] = useState<string | null>(null)
   const [commandNotice, setCommandNotice] = useState<string | null>(null)
 
@@ -242,6 +243,33 @@ export function AgentPanel(): React.JSX.Element {
         </div>
       ) : null}
 
+      {mergeConflicts.length > 0 ? (
+        <div className="ai-result ai-result--bad" data-testid="agent-merge-conflicts">
+          <div>合并冲突（解决后再提交，或放弃合并）：</div>
+          <ul className="ai-list">
+            {mergeConflicts.map((file) => (
+              <li key={file}>{file}</li>
+            ))}
+          </ul>
+          <button
+            className="ai-button ai-button--tiny"
+            type="button"
+            data-testid="agent-merge-abort"
+            onClick={() => {
+              void gitApi
+                .abortMerge(null)
+                .then(() => {
+                  setMergeConflicts([])
+                  setMergeHint('已放弃合并')
+                })
+                .catch((error: unknown) => setMergeHint(`放弃合并失败：${String(error)}`))
+            }}
+          >
+            放弃合并
+          </button>
+        </div>
+      ) : null}
+
       {mergeHint !== null ? (
         <div className="ai-note" data-testid="agent-merge-hint">
           {mergeHint}
@@ -285,9 +313,12 @@ export function AgentPanel(): React.JSX.Element {
                             message: `merge ${artifact.id}`
                           })
                           .then((result) => {
+                            setMergeConflicts(result.conflicts)
                             setMergeHint(
                               result.merged
-                                ? `已合并 ${artifact.id}`
+                                ? result.cleaned
+                                  ? `已合并并清理 ${artifact.id}`
+                                  : `已合并 ${artifact.id}`
                                 : `合并冲突：${result.conflicts.join('、')}`
                             )
                           })

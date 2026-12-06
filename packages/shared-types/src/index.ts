@@ -33,6 +33,8 @@ export type { ScheduleDeleteParams } from "./generated/ScheduleDeleteParams";
 export type { ScheduleDeleteResult } from "./generated/ScheduleDeleteResult";
 export type { MergeBranchParams } from "./generated/MergeBranchParams";
 export type { MergeBranchResult } from "./generated/MergeBranchResult";
+export type { MergeAbortParams } from "./generated/MergeAbortParams";
+export type { MergeAbortResult } from "./generated/MergeAbortResult";
 export type { ErrorObject } from "./generated/ErrorObject";
 export type { ProtocolVersion } from "./generated/ProtocolVersion";
 export type { Request } from "./generated/Request";
@@ -607,6 +609,7 @@ export const Methods = {
     // `--force-with-lease`——协议层不给「合并式拉取」和「裸强推」留字段。
     checkout: "git.checkout",
     mergeBranch: "git.merge_branch",
+    mergeAbort: "git.merge_abort",
     fetch: "git.fetch",
     pull: "git.pull",
     push: "git.push",

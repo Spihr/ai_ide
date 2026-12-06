@@ -1285,6 +1285,25 @@ fn worktree_isolation_keeps_original_clean() {
         .iter()
         .any(|item| item["kind"] == json!("worktree")));
 
+    let merged = core.ok(
+        "git.merge_branch",
+        json!({ "branch": branch, "message": "merge aiide run" }),
+    );
+    assert_eq!(merged["merged"], json!(true));
+    assert_eq!(merged["cleaned"], json!(true));
+    let original = std::fs::read_to_string(workspace.join("README.md")).expect("读合并后文件");
+    assert!(
+        original.contains("worktree changed"),
+        "合并后主工作区应有 worktree 改动：{original:?}"
+    );
+    let branches = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&workspace)
+        .args(["branch", "--list"])
+        .output()
+        .expect("git branch");
+    assert!(!String::from_utf8_lossy(&branches.stdout).contains("aiide/run-"));
+
     let _ = std::fs::remove_dir_all(&workspace);
 }
 

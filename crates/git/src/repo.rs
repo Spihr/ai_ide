@@ -1362,6 +1362,46 @@ impl GitRepo {
         })
     }
 
+    /// 中止进行中的合并（`git merge --abort`）。
+    pub fn merge_abort(&self) -> Result<(), GitError> {
+        self.runner()
+            .execute_checked(&[], &["merge", "--abort"], None)?;
+        Ok(())
+    }
+
+    /// 删除分支；`force=false` 时 git 会拒绝未合并分支。
+    pub fn branch_delete(&self, branch: &str, force: bool) -> Result<(), GitError> {
+        if branch.trim().is_empty() {
+            return Err(GitError::Invalid("分支名不能为空".into()));
+        }
+        let flag = if force { "-D" } else { "-d" };
+        self.runner()
+            .execute_checked(&[], &["branch", flag, branch], None)?;
+        Ok(())
+    }
+
+    /// 找分支对应的 worktree 路径（没有返回 `None`）。
+    pub fn worktree_path_for_branch(&self, branch: &str) -> Result<Option<PathBuf>, GitError> {
+        let output = self
+            .runner()
+            .execute(&[], &["worktree", "list", "--porcelain"], None)?;
+        if !output.success {
+            return Ok(None);
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut path: Option<PathBuf> = None;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("worktree ") {
+                path = Some(PathBuf::from(rest));
+            } else if let Some(rest) = line.strip_prefix("branch ") {
+                if rest == format!("refs/heads/{branch}") {
+                    return Ok(path);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// 把 `branch` 合并进当前分支（`--no-ff`）。
     ///
     /// 返回 `merged=false` 且带冲突文件表示进入了冲突态；调用方决定是继续解决还是

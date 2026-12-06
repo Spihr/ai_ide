@@ -4888,6 +4888,22 @@ pub struct MergeBranchParams {
 pub struct MergeBranchResult {
     pub merged: bool,
     pub conflicts: Vec<String>,
+    /// 合并成功后是否顺带删掉了 worktree 与分支。
+    #[serde(default)]
+    pub cleaned: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MergeAbortParams {
+    #[serde(default)]
+    pub workspace_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct MergeAbortResult {
+    pub aborted: bool,
 }
 
 #[cfg(test)]
